@@ -7,8 +7,29 @@ from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 from anthropic import Anthropic
 
+from enrichers import IOCExtractor, VirusTotalEnricher, WhoIsEnricher, EnrichmentPipeline
+from jira_builder import JiraTicketBuilder
+
 MODEL = "claude-sonnet-4-6"
-MAX_TOKENS = 1024
+MAX_TOKENS = 2048
+
+
+def _build_pipeline() -> EnrichmentPipeline:
+    enrichers = []
+
+    if os.getenv("VT_API_KEY"):
+        try:
+            enrichers.append(VirusTotalEnricher())
+            print("VirusTotal enricher: enabled")
+        except Exception as e:
+            print(f"VirusTotal enricher: disabled ({e})")
+    else:
+        print("VirusTotal enricher: disabled (VT_API_KEY not set)")
+
+    enrichers.append(WhoIsEnricher())
+    print("WhoIs enricher: enabled")
+
+    return EnrichmentPipeline(enrichers)
 
 
 class FileChangeHandler(FileSystemEventHandler):
@@ -21,6 +42,10 @@ class FileChangeHandler(FileSystemEventHandler):
         if not api_key:
             raise ValueError("Please set ANTHROPIC_API_KEY environment variable")
         self.client = Anthropic(api_key=api_key)
+
+        self.ioc_extractor = IOCExtractor()
+        self.pipeline = _build_pipeline()
+        self.jira = JiraTicketBuilder()
 
         if os.path.exists(self.filepath):
             self.last_position = os.path.getsize(self.filepath)
@@ -90,7 +115,13 @@ class FileChangeHandler(FileSystemEventHandler):
 
             if alerts:
                 print(f"Parsed {len(alerts)} alert(s)")
-                self.summarize_alerts(alerts)
+
+                iocs = self.ioc_extractor.extract(alerts)
+                print(f"Extracted {len(iocs)} IOC(s): {[v for v, _ in iocs]}")
+
+                enriched = self.pipeline.run(iocs) if iocs else {}
+
+                self.summarize_alerts(alerts, enriched)
             else:
                 print("No valid JSON alerts found, using raw text")
                 self.summarize_changes(new_content)
@@ -107,31 +138,51 @@ class FileChangeHandler(FileSystemEventHandler):
         )
         return message.content[0].text
 
-    def summarize_alerts(self, alerts):
+    def summarize_alerts(self, alerts, enriched_context):
         try:
             print("\n" + "="*60)
             print("SENDING TO CLAUDE...")
             print("="*60)
 
-            alert_summary = f"Number of new alerts: {len(alerts)}\n\n"
-            for i, alert in enumerate(alerts, 1):
-                alert_summary += f"Alert {i}:\n"
-                alert_summary += f"  Rule: {alert.get('rule', {}).get('description', 'N/A')}\n"
-                alert_summary += f"  Level: {alert.get('rule', {}).get('level', 'N/A')}\n"
-                alert_summary += f"  Agent: {alert.get('agent', {}).get('name', 'N/A')}\n"
-                alert_summary += f"  Time: {alert.get('timestamp', 'N/A')}\n"
-                alert_summary += "\n"
-
-            summary = self._call_claude(
-                f"Analyze these Wazuh security alerts and provide a concise summary:\n\n{alert_summary}"
+            prompt = (
+                "You are a SOC analyst assistant. Analyze the Wazuh security alerts and "
+                "enrichment data below, then respond using ONLY these labeled sections:\n\n"
+                "SUMMARY: (one sentence suitable as a Jira ticket title)\n"
+                "SEVERITY: (Critical, High, Medium, or Low)\n"
+                "DESCRIPTION: (narrative incident description for analysts)\n"
+                "AFFECTED_SYSTEMS: (hosts and IPs involved)\n"
+                "IOCS: (confirmed or suspicious indicators of compromise)\n"
+                "RECOMMENDED_ACTIONS: (prioritized response steps)\n\n"
+                f"ALERTS:\n{_format_alerts(alerts)}\n\n"
+                f"ENRICHMENT DATA:\n{_format_enrichment(enriched_context)}"
             )
-            print(f"\n📝 CLAUDE'S ANALYSIS:")
+
+            analysis = self._call_claude(prompt)
+
+            print(f"\nCLAUDE'S ANALYSIS:")
             print("="*60)
-            print(summary)
+            print(analysis)
             print("="*60 + "\n")
 
+            ticket = self.jira.build(analysis, enriched_context)
+
+            print("JIRA TICKET PAYLOAD:")
+            print("-"*60)
+            print(f"Summary:  {ticket['summary']}")
+            print(f"Priority: {ticket['priority']}")
+            print(f"Labels:   {', '.join(ticket['labels'])}")
+            print(f"Description:\n{ticket['description']}")
+            print("-"*60)
+
+            result = self.jira.post(ticket)
+            if result:
+                key = result.get('key', 'unknown')
+                print(f"Jira ticket created: {key} — {self.jira.jira_url}/browse/{key}")
+            else:
+                print("(Jira credentials not configured — ticket not posted)")
+
         except Exception as e:
-            print(f"Error getting summary from Claude: {e}")
+            print(f"Error in summarize_alerts: {e}")
             traceback.print_exc()
 
     def summarize_changes(self, new_content):
@@ -141,11 +192,55 @@ class FileChangeHandler(FileSystemEventHandler):
                 f"Summarize the following new content from a Wazuh alerts file:\n\n{new_content[:2000]}",
                 max_tokens=512
             )
-            print(f"\n📝 Summary:\n{summary}\n")
+            print(f"\nSummary:\n{summary}\n")
             print("-" * 50)
 
         except Exception as e:
             print(f"Error getting summary from Claude: {e}")
+
+
+def _format_alerts(alerts: list) -> str:
+    lines = [f"Number of alerts: {len(alerts)}\n"]
+    for i, alert in enumerate(alerts, 1):
+        lines.append(f"Alert {i}:")
+        lines.append(f"  Rule:  {alert.get('rule', {}).get('description', 'N/A')}")
+        lines.append(f"  Level: {alert.get('rule', {}).get('level', 'N/A')}")
+        lines.append(f"  Agent: {alert.get('agent', {}).get('name', 'N/A')}")
+        lines.append(f"  Time:  {alert.get('timestamp', 'N/A')}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _format_enrichment(enriched_context: dict) -> str:
+    if not enriched_context:
+        return "No IOCs extracted."
+
+    lines = []
+    for ioc, data in enriched_context.items():
+        lines.append(f"IOC: {ioc} (type: {data.get('type', 'unknown')})")
+
+        vt = data.get("virustotal")
+        if vt:
+            if vt.get("found"):
+                lines.append(f"  VirusTotal: {vt['malicious']} malicious, {vt['suspicious']} suspicious")
+            elif vt.get("skipped"):
+                lines.append(f"  VirusTotal: skipped ({vt.get('reason', '')})")
+            elif vt.get("found") is False:
+                lines.append("  VirusTotal: not found in database")
+            elif "error" in vt:
+                lines.append(f"  VirusTotal: error — {vt['error']}")
+
+        who = data.get("whois")
+        if who and not who.get("skipped"):
+            if "error" in who:
+                lines.append(f"  WhoIs: error — {who['error']}")
+            else:
+                org = who.get("org") or who.get("registrar") or "N/A"
+                country = who.get("country", "N/A")
+                lines.append(f"  WhoIs: org={org}, country={country}")
+
+        lines.append("")
+    return "\n".join(lines)
 
 
 def main():
