@@ -47,12 +47,11 @@ fi
 if [ ! -d "$VENV_DIR" ]; then
     echo -e "${YELLOW}Setting up Python virtual environment...${NC}"
     python3 -m venv "$VENV_DIR"
-    source "$VENV_DIR/bin/activate"
-    pip install --upgrade pip
-    pip install watchdog anthropic requests python-whois
-else
-    source "$VENV_DIR/bin/activate"
 fi
+
+source "$VENV_DIR/bin/activate"
+pip install --upgrade pip --quiet
+pip install watchdog anthropic requests python-whois --quiet
 
 echo -e "${GREEN}Starting Wazuh log monitor...${NC}"
 echo -e "Monitoring: ${YELLOW}$WAZUH_LOG${NC}"
