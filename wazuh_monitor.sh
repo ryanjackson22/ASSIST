@@ -31,13 +31,6 @@ if [ ! -f "$WAZUH_LOG" ]; then
     exit 1
 fi
 
-# Check if ANTHROPIC_API_KEY is set
-#if [ -z "$ANTHROPIC_API_KEY" ]; then
-#    echo -e "${RED}Error: ANTHROPIC_API_KEY environment variable not set${NC}"
-#    echo "Please set it with: export ANTHROPIC_API_KEY='your-api-key'"
-#    exit 1
-#fi
-
 # Check if Python script exists
 if [ ! -f "$PYTHON_SCRIPT" ]; then
     echo -e "${RED}Error: Python script not found at $PYTHON_SCRIPT${NC}"
@@ -53,14 +46,6 @@ if [ ! -d "$VENV_DIR" ]; then
     pip install watchdog anthropic
 else
     source "$VENV_DIR/bin/activate"
-fi
-
-# Verify dependencies are installed
-echo -e "${GREEN}Checking dependencies...${NC}"
-python3 -c "import watchdog, anthropic" 2>/dev/null
-if [ $? -ne 0 ]; then
-    echo -e "${YELLOW}Installing missing dependencies...${NC}"
-    pip install watchdog anthropic
 fi
 
 echo -e "${GREEN}Starting Wazuh log monitor...${NC}"
