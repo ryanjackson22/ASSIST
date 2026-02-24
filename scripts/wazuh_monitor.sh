@@ -1,15 +1,21 @@
 #!/bin/bash
-source keys.env
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+source "$PROJECT_ROOT/keys.env"
 
 # wazuh_monitor.sh - Monitor Wazuh alerts and summarize with Claude
 
 # Configuration
 WAZUH_LOG="/var/ossec/logs/alerts/alerts.json"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PYTHON_SCRIPT="$SCRIPT_DIR/alert_monitor.py"
-VENV_DIR="$SCRIPT_DIR/venv"
+PYTHON_SCRIPT="$PROJECT_ROOT/src/alert_monitor.py"
+VENV_DIR="$PROJECT_ROOT/venv"
 
 export ANTHROPIC_API_KEY
+export VT_API_KEY        # optional: VirusTotal enrichment (https://www.virustotal.com)
+export JIRA_URL          # optional: e.g. https://yourorg.atlassian.net
+export JIRA_PROJECT      # optional: e.g. SOC
+export JIRA_EMAIL        # optional: Jira account email
+export JIRA_API_TOKEN    # optional: Jira API token
 
 # Colors for output
 RED='\033[0;31m'
@@ -43,7 +49,7 @@ if [ ! -d "$VENV_DIR" ]; then
     python3 -m venv "$VENV_DIR"
     source "$VENV_DIR/bin/activate"
     pip install --upgrade pip
-    pip install watchdog anthropic
+    pip install watchdog anthropic requests python-whois
 else
     source "$VENV_DIR/bin/activate"
 fi
