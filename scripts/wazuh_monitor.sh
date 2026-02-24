@@ -44,7 +44,7 @@ if [ ! -f "$PYTHON_SCRIPT" ]; then
 fi
 
 # Set up virtual environment if missing or broken
-if [ ! -f "$VENV_DIR/bin/pip" ]; then
+if ! "$VENV_DIR/bin/pip" --version &>/dev/null; then
     echo -e "${YELLOW}Setting up Python virtual environment...${NC}"
     rm -rf "$VENV_DIR"
     python3 -m venv "$VENV_DIR"
