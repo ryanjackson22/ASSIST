@@ -49,13 +49,12 @@ if [ ! -d "$VENV_DIR" ]; then
     python3 -m venv "$VENV_DIR"
 fi
 
-source "$VENV_DIR/bin/activate"
-pip install --upgrade pip --quiet
-pip install watchdog anthropic requests python-whois --quiet
+"$VENV_DIR/bin/pip" install --upgrade pip --quiet
+"$VENV_DIR/bin/pip" install watchdog anthropic requests python-whois --quiet
 
 echo -e "${GREEN}Starting Wazuh log monitor...${NC}"
 echo -e "Monitoring: ${YELLOW}$WAZUH_LOG${NC}"
 echo -e "Press Ctrl+C to stop\n"
 
 # Run the monitor
-python3 "$PYTHON_SCRIPT" "$WAZUH_LOG"
+"$VENV_DIR/bin/python3" "$PYTHON_SCRIPT" "$WAZUH_LOG"
