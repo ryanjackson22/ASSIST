@@ -121,7 +121,7 @@ class JiraTicketBuilder:
                 "project": {"key": self.project_key},
                 "summary": ticket["summary"],
                 "description": ticket["description"],
-                "issuetype": {"name": "Incident"},
+                "issuetype": {"name": "Email request"},
                 "priority": {"name": ticket["priority"]},
                 "labels": ticket["labels"],
             }
