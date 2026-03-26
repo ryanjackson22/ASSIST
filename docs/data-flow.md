@@ -4,40 +4,50 @@
 flowchart TD
     A["/var/ossec/logs/alerts/alerts.json\n(Wazuh Security Alerts)"] -->|"New lines detected\n(watchdog + 5s polling)"| B["wazuh_monitor.sh\n(Entry Point, runs as sudo)"]
     B --> C["alert_monitor.py\n(FileChangeHandler)"]
-    C -->|"Parse JSON alerts"| D["IOC Extractor\n(ioc_extractor.py)"]
-    D -->|"Regex extraction:\nIPs, Domains, SHA256, MD5\n+ private IP filtering"| E["Enrichment Pipeline\n(pipeline.py)"]
+    C -->|"Parse JSON lines\nenqueue individually"| Q["asyncio.Queue\n(alert backlog)"]
 
-    E --> F["VirusTotal Enricher\n(optional, requires VT_API_KEY)"]
-    E --> G["WhoIs Enricher\n(always enabled)"]
+    Q -->|"Worker 0 pulls alert"| W0["Worker 0\n(agent loop)"]
+    Q -->|"Worker 1 pulls alert"| W1["Worker 1\n(agent loop)"]
+    Q -.->|"Worker N..."| WN["Worker N\n(configurable via AGENT_WORKERS)"]
 
-    F -->|"GET /api/v3/..."| F1[("VirusTotal API\nmalicious/suspicious\ncounts")]
-    G -->|"IP lookup"| G1[("ARIN RDAP API\nnetwork, country, org")]
-    G -->|"Domain lookup"| G2[("WhoIs DB\nregistrar, creation date")]
+    W0 --> AGENT
+    W1 --> AGENT
 
-    F1 --> H["Enrichment Data\n{ioc: {vt_stats, whois_info}}"]
-    G1 --> H
-    G2 --> H
+    subgraph AGENT["Agentic Triage Loop (agent.py)"]
+        direction TB
+        S["Claude receives alert\n(claude-sonnet-4-6)"] -->|"tool_use"| T1["extract_iocs\n(ioc_extractor.py)"]
+        T1 -->|"IOC list"| S
+        S -->|"tool_use"| T2["virustotal_lookup\n(optional, VT_API_KEY)"]
+        T2 -->|"detection stats"| S
+        S -->|"tool_use"| T3["whois_lookup\n(RDAP + WhoIs)"]
+        T3 -->|"ownership info"| S
+        S -->|"If malicious/suspicious"| T4["create_jira_ticket\n(jira_builder.py)"]
+        S -->|"If benign"| DONE["No ticket — log reason"]
+    end
 
-    H --> I["Claude AI Analysis\n(claude-sonnet-4-6)"]
-    C -->|"Raw alert JSON"| I
-
-    I -->|"Structured output:\nSUMMARY, SEVERITY,\nDESCRIPTION, AFFECTED_SYSTEMS,\nIOCS, RECOMMENDED_ACTIONS"| J["Jira Ticket Builder\n(jira_builder.py)"]
-
-    J -->|"Parse sections\nMap severity → priority\nAuto-generate labels"| K["POST /rest/api/2/issue"]
-    K --> L[("Jira Cloud\nSOC Project Ticket")]
+    T2 -->|"GET /api/v3/..."| VT[("VirusTotal API")]
+    T3 -->|"IP lookup"| RDAP[("ARIN RDAP API")]
+    T3 -->|"Domain lookup"| WHOIS[("WhoIs DB")]
+    T4 -->|"POST /rest/api/2/issue"| JIRA[("Jira Cloud\nSOC Project Ticket")]
 
     style A fill:#f9d,stroke:#333
-    style L fill:#9df,stroke:#333
-    style I fill:#fd9,stroke:#333
-    style F1 fill:#ddd,stroke:#666
-    style G1 fill:#ddd,stroke:#666
-    style G2 fill:#ddd,stroke:#666
+    style JIRA fill:#9df,stroke:#333
+    style Q fill:#ffd,stroke:#333
+    style S fill:#fd9,stroke:#333
+    style VT fill:#ddd,stroke:#666
+    style RDAP fill:#ddd,stroke:#666
+    style WHOIS fill:#ddd,stroke:#666
 ```
 
 ## How It Works
 
 1. **Monitor** — `wazuh_monitor.sh` launches a Python watchdog that tails Wazuh's `alerts.json` for new entries
-2. **Extract** — Each alert is parsed and scanned for IOCs (IPs, domains, file hashes) via regex, filtering out private IPs
-3. **Enrich** — IOCs are sent through an enrichment pipeline: VirusTotal (malware detection stats) and WhoIs/RDAP (ownership info)
-4. **Analyze** — The raw alert + enrichment data go to Claude (`claude-sonnet-4-6`), which returns a structured triage: summary, severity, affected systems, and recommended actions
-5. **Ticket** — `JiraTicketBuilder` parses Claude's output, maps severity to Jira priority, auto-tags with labels (`wazuh-alert`, `ioc-ip`, `confirmed-malicious`, etc.), and POSTs the ticket to Jira Cloud
+2. **Enqueue** — Each parsed JSON alert is placed individually onto an `asyncio.Queue`
+3. **Workers** — A configurable pool of async workers (default 2, set via `AGENT_WORKERS`) pull alerts from the queue
+4. **Agentic Triage** — Each worker runs a Claude tool-use loop (`agent.py`). Claude drives the investigation:
+   - Calls `extract_iocs` to find IPs, domains, and hashes in the alert
+   - Calls `virustotal_lookup` and `whois_lookup` to enrich each IOC
+   - Assesses whether the alert is malicious or benign
+   - If malicious/suspicious: calls `create_jira_ticket` with summary, description, priority, recommended actions, and labels
+   - If benign: logs the reason and moves on — no ticket created
+5. **Concurrency** — Multiple alerts are processed in parallel by separate workers, with bounded concurrency to respect API rate limits

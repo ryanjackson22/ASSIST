@@ -2,50 +2,25 @@ import sys
 import time
 import os
 import json
+import asyncio
 import traceback
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
-from anthropic import Anthropic
 
-from enrichers import IOCExtractor, VirusTotalEnricher, WhoIsEnricher, EnrichmentPipeline
-from jira_builder import JiraTicketBuilder
+from agent import run_agent_loop
 
-MODEL = "claude-sonnet-4-6"
-MAX_TOKENS = 2048
-
-
-def _build_pipeline() -> EnrichmentPipeline:
-    enrichers = []
-
-    if os.getenv("VT_API_KEY"):
-        try:
-            enrichers.append(VirusTotalEnricher())
-            print("VirusTotal enricher: enabled")
-        except Exception as e:
-            print(f"VirusTotal enricher: disabled ({e})")
-    else:
-        print("VirusTotal enricher: disabled (VT_API_KEY not set)")
-
-    enrichers.append(WhoIsEnricher())
-    print("WhoIs enricher: enabled")
-
-    return EnrichmentPipeline(enrichers)
+DEFAULT_WORKERS = 2
 
 
 class FileChangeHandler(FileSystemEventHandler):
-    def __init__(self, filepath):
+    """Watches a file for appended content and enqueues each alert."""
+
+    def __init__(self, filepath: str, queue: asyncio.Queue, loop: asyncio.AbstractEventLoop):
         self.filepath = os.path.abspath(filepath)
         self.last_position = 0
         self.last_check = time.time()
-
-        api_key = os.getenv('ANTHROPIC_API_KEY')
-        if not api_key:
-            raise ValueError("Please set ANTHROPIC_API_KEY environment variable")
-        self.client = Anthropic(api_key=api_key)
-
-        self.ioc_extractor = IOCExtractor()
-        self.pipeline = _build_pipeline()
-        self.jira = JiraTicketBuilder()
+        self._queue = queue
+        self._loop = loop
 
         if os.path.exists(self.filepath):
             self.last_position = os.path.getsize(self.filepath)
@@ -53,7 +28,6 @@ class FileChangeHandler(FileSystemEventHandler):
 
     def on_modified(self, event):
         event_path = os.path.abspath(event.src_path)
-
         if event_path != self.filepath:
             return
 
@@ -68,10 +42,8 @@ class FileChangeHandler(FileSystemEventHandler):
         try:
             current_size = os.path.getsize(self.filepath)
 
-            print(f"[{time.strftime('%H:%M:%S')}] File check - Last: {self.last_position}, Current: {current_size}")
-
             if current_size < self.last_position:
-                print("File was truncated/rotated - resetting position")
+                print("File was truncated/rotated — resetting position")
                 self.last_position = 0
 
             if current_size == self.last_position:
@@ -83,164 +55,80 @@ class FileChangeHandler(FileSystemEventHandler):
                 self.last_position = f.tell()
 
             if new_content.strip():
-                print(f"\n{'='*60}")
-                print(f"NEW CONTENT ({len(new_content)} bytes):")
-                print(f"{'='*60}")
-                print(new_content[:500])
-                if len(new_content) > 500:
-                    print(f"... (truncated, total {len(new_content)} bytes)")
-                print(f"{'='*60}\n")
-
-                self.process_alerts(new_content)
+                self._enqueue_alerts(new_content)
 
         except Exception as e:
             print(f"Error in check_for_new_content: {e}")
             traceback.print_exc()
 
-    def process_alerts(self, new_content):
+    def _enqueue_alerts(self, new_content: str):
+        """Parse JSON lines and enqueue each alert individually."""
+        count = 0
+        for line in new_content.strip().split('\n'):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                alert = json.loads(line)
+                self._loop.call_soon_threadsafe(self._queue.put_nowait, alert)
+                count += 1
+            except json.JSONDecodeError as e:
+                print(f"JSON decode error (skipping line): {e}")
+
+        if count:
+            print(f"[{time.strftime('%H:%M:%S')}] Enqueued {count} alert(s) — "
+                  f"queue depth: {self._queue.qsize()}")
+
+
+async def worker(queue: asyncio.Queue, worker_id: int):
+    """Pull alerts from the queue and run agentic triage."""
+    print(f"[worker-{worker_id}] Ready")
+    while True:
+        alert = await queue.get()
         try:
-            lines = new_content.strip().split('\n')
-            alerts = []
-
-            for line in lines:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    alert = json.loads(line)
-                    alerts.append(alert)
-                except json.JSONDecodeError as e:
-                    print(f"JSON decode error: {e}")
-                    continue
-
-            if alerts:
-                print(f"Parsed {len(alerts)} alert(s)")
-
-                iocs = self.ioc_extractor.extract(alerts)
-                print(f"Extracted {len(iocs)} IOC(s): {[v for v, _ in iocs]}")
-
-                enriched = self.pipeline.run(iocs) if iocs else {}
-
-                self.summarize_alerts(alerts, enriched)
-            else:
-                print("No valid JSON alerts found, using raw text")
-                self.summarize_changes(new_content)
-
+            await run_agent_loop(alert, worker_id)
         except Exception as e:
-            print(f"Error processing alerts: {e}")
+            print(f"[worker-{worker_id}] Error processing alert: {e}")
             traceback.print_exc()
-
-    def _call_claude(self, prompt, max_tokens=MAX_TOKENS):
-        message = self.client.messages.create(
-            model=MODEL,
-            max_tokens=max_tokens,
-            messages=[{"role": "user", "content": prompt}]
-        )
-        return message.content[0].text
-
-    def summarize_alerts(self, alerts, enriched_context):
-        try:
-            print("\n" + "="*60)
-            print("SENDING TO CLAUDE...")
-            print("="*60)
-
-            prompt = (
-                "You are a SOC analyst assistant. Analyze the Wazuh security alerts and "
-                "enrichment data below, then respond using ONLY these labeled sections:\n\n"
-                "SUMMARY: (one sentence suitable as a Jira ticket title)\n"
-                "SEVERITY: (Critical, High, Medium, or Low)\n"
-                "DESCRIPTION: (narrative incident description for analysts)\n"
-                "AFFECTED_SYSTEMS: (hosts and IPs involved)\n"
-                "IOCS: (confirmed or suspicious indicators of compromise)\n"
-                "RECOMMENDED_ACTIONS: (prioritized response steps)\n\n"
-                f"ALERTS:\n{_format_alerts(alerts)}\n\n"
-                f"ENRICHMENT DATA:\n{_format_enrichment(enriched_context)}"
-            )
-
-            analysis = self._call_claude(prompt)
-
-            print(f"\nCLAUDE'S ANALYSIS:")
-            print("="*60)
-            print(analysis)
-            print("="*60 + "\n")
-
-            ticket = self.jira.build(analysis, enriched_context)
-
-            print("JIRA TICKET PAYLOAD:")
-            print("-"*60)
-            print(f"Summary:  {ticket['summary']}")
-            print(f"Priority: {ticket['priority']}")
-            print(f"Labels:   {', '.join(ticket['labels'])}")
-            print(f"Description:\n{ticket['description']}")
-            print("-"*60)
-
-            result = self.jira.post(ticket)
-            if result:
-                key = result.get('key', 'unknown')
-                print(f"Jira ticket created: {key} — {self.jira.jira_url}/browse/{key}")
-            else:
-                print("(Jira credentials not configured — ticket not posted)")
-
-        except Exception as e:
-            print(f"Error in summarize_alerts: {e}")
-            traceback.print_exc()
-
-    def summarize_changes(self, new_content):
-        try:
-            print("Requesting summary from Claude...")
-            summary = self._call_claude(
-                f"Summarize the following new content from a Wazuh alerts file:\n\n{new_content[:2000]}",
-                max_tokens=512
-            )
-            print(f"\nSummary:\n{summary}\n")
-            print("-" * 50)
-
-        except Exception as e:
-            print(f"Error getting summary from Claude: {e}")
+        finally:
+            queue.task_done()
 
 
-def _format_alerts(alerts: list) -> str:
-    lines = [f"Number of alerts: {len(alerts)}\n"]
-    for i, alert in enumerate(alerts, 1):
-        lines.append(f"Alert {i}:")
-        lines.append(f"  Rule:  {alert.get('rule', {}).get('description', 'N/A')}")
-        lines.append(f"  Level: {alert.get('rule', {}).get('level', 'N/A')}")
-        lines.append(f"  Agent: {alert.get('agent', {}).get('name', 'N/A')}")
-        lines.append(f"  Time:  {alert.get('timestamp', 'N/A')}")
-        lines.append("")
-    return "\n".join(lines)
+async def async_main(filepath: str):
+    """Start the async queue, workers, and file monitor."""
+    num_workers = int(os.getenv("AGENT_WORKERS", DEFAULT_WORKERS))
+    queue: asyncio.Queue = asyncio.Queue()
+    loop = asyncio.get_running_loop()
 
+    # Start workers
+    workers = []
+    for i in range(num_workers):
+        task = asyncio.create_task(worker(queue, i))
+        workers.append(task)
 
-def _format_enrichment(enriched_context: dict) -> str:
-    if not enriched_context:
-        return "No IOCs extracted."
+    # Start watchdog observer in a thread
+    handler = FileChangeHandler(filepath, queue, loop)
+    observer = Observer()
+    watch_dir = os.path.dirname(filepath)
+    observer.schedule(handler, path=watch_dir, recursive=False)
+    observer.start()
 
-    lines = []
-    for ioc, data in enriched_context.items():
-        lines.append(f"IOC: {ioc} (type: {data.get('type', 'unknown')})")
+    print(f"\nMonitoring: {filepath}")
+    print(f"Workers: {num_workers}")
+    print("Press Ctrl+C to stop\n")
 
-        vt = data.get("virustotal")
-        if vt:
-            if vt.get("found"):
-                lines.append(f"  VirusTotal: {vt['malicious']} malicious, {vt['suspicious']} suspicious")
-            elif vt.get("skipped"):
-                lines.append(f"  VirusTotal: skipped ({vt.get('reason', '')})")
-            elif vt.get("found") is False:
-                lines.append("  VirusTotal: not found in database")
-            elif "error" in vt:
-                lines.append(f"  VirusTotal: error — {vt['error']}")
-
-        who = data.get("whois")
-        if who and not who.get("skipped"):
-            if "error" in who:
-                lines.append(f"  WhoIs: error — {who['error']}")
-            else:
-                org = who.get("org") or who.get("registrar") or "N/A"
-                country = who.get("country", "N/A")
-                lines.append(f"  WhoIs: org={org}, country={country}")
-
-        lines.append("")
-    return "\n".join(lines)
+    # Polling fallback — check every 5 seconds
+    try:
+        while True:
+            await asyncio.sleep(5)
+            await asyncio.to_thread(handler.check_for_new_content)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        observer.stop()
+        observer.join()
+        for w in workers:
+            w.cancel()
 
 
 def main():
@@ -250,28 +138,15 @@ def main():
 
     filepath = os.path.abspath(sys.argv[1])
 
-    print(f"Starting file monitor for: {filepath}")
+    print(f"Starting ASSIST agentic monitor")
+    print(f"File: {filepath}")
     print(f"File exists: {os.path.exists(filepath)}")
     print(f"File size: {os.path.getsize(filepath) if os.path.exists(filepath) else 'N/A'}")
 
-    event_handler = FileChangeHandler(filepath)
-    observer = Observer()
-
-    watch_dir = os.path.dirname(filepath)
-    print(f"Watching directory: {watch_dir}")
-    observer.schedule(event_handler, path=watch_dir, recursive=False)
-    observer.start()
-
-    print("Starting polling backup (checks every 5 seconds)...\n")
-
     try:
-        while True:
-            time.sleep(5)
-            event_handler.check_for_new_content()
+        asyncio.run(async_main(filepath))
     except KeyboardInterrupt:
         print("\nStopping monitor...")
-        observer.stop()
-    observer.join()
     print("Monitor stopped.")
 
 

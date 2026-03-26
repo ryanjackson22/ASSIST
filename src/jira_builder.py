@@ -2,42 +2,12 @@ import os
 from base64 import b64encode
 import requests
 
-_SEVERITY_MAP = {
-    "critical": "Highest",
-    "high": "High",
-    "medium": "Medium",
-    "low": "Low",
+_PRIORITY_MAP = {
+    "Critical": "Highest",
+    "High": "High",
+    "Medium": "Medium",
+    "Low": "Low",
 }
-
-_SECTION_KEYS = (
-    "SUMMARY", "SEVERITY", "DESCRIPTION",
-    "AFFECTED_SYSTEMS", "IOCS", "RECOMMENDED_ACTIONS",
-)
-
-
-def _parse_claude_output(text: str) -> dict:
-    """Parse Claude's labeled-section output into a plain dict."""
-    sections = {}
-    current_key = None
-    current_lines = []
-
-    for line in text.splitlines():
-        matched = False
-        for key in _SECTION_KEYS:
-            if line.startswith(f"{key}:"):
-                if current_key:
-                    sections[current_key] = "\n".join(current_lines).strip()
-                current_key = key
-                current_lines = [line[len(key) + 1:].strip()]
-                matched = True
-                break
-        if not matched and current_key:
-            current_lines.append(line)
-
-    if current_key:
-        sections[current_key] = "\n".join(current_lines).strip()
-
-    return sections
 
 
 class JiraTicketBuilder:
@@ -48,63 +18,51 @@ class JiraTicketBuilder:
         self.api_token = os.getenv("JIRA_API_TOKEN")
         self._can_post = all([self.jira_url, self.project_key, self.email, self.api_token])
 
-    def build(self, claude_output: str, enriched_context: dict) -> dict:
-        """Build a Jira ticket dict from Claude's structured output and enrichment data."""
-        sections = _parse_claude_output(claude_output)
-        severity_key = sections.get("SEVERITY", "medium").lower()
+    def create_ticket(
+        self,
+        summary: str,
+        description: str,
+        priority: str,
+        recommended_actions: str,
+        labels: list[str] | None = None,
+    ) -> dict:
+        """Create and post a Jira ticket from structured tool input.
 
-        return {
-            "summary": sections.get("SUMMARY", "Wazuh Security Alert"),
-            "description": self._format_description(sections, enriched_context),
-            "priority": _SEVERITY_MAP.get(severity_key, "Medium"),
-            "labels": self._build_labels(enriched_context),
+        Returns a dict with the ticket key/URL or an error/status message.
+        """
+        if labels is None:
+            labels = ["wazuh-alert"]
+
+        full_description = self._format_description(description, recommended_actions)
+        jira_priority = _PRIORITY_MAP.get(priority, "Medium")
+
+        ticket = {
+            "summary": summary,
+            "description": full_description,
+            "priority": jira_priority,
+            "labels": labels,
         }
 
-    def _format_description(self, sections: dict, enriched_context: dict) -> str:
-        parts = []
+        result = self.post(ticket)
+        if result:
+            key = result.get("key", "unknown")
+            return {
+                "status": "created",
+                "key": key,
+                "url": f"{self.jira_url}/browse/{key}",
+            }
+        else:
+            return {
+                "status": "skipped",
+                "reason": "Jira credentials not configured",
+                "ticket_payload": ticket,
+            }
 
-        if desc := sections.get("DESCRIPTION"):
-            parts.append(f"*Incident Description*\n{desc}\n")
-
-        if enriched_context:
-            rows = ["||IOC||Type||VT Detections||WhoIs Org||"]
-            for ioc, data in enriched_context.items():
-                ioc_type = data.get("type", "unknown")
-                vt = data.get("virustotal", {})
-                who = data.get("whois", {})
-
-                if vt.get("found"):
-                    total = vt['malicious'] + vt['harmless'] + vt['undetected'] + vt['suspicious']
-                    vt_str = f"{vt['malicious']}/{total} engines"
-                elif vt.get("skipped"):
-                    vt_str = "skipped"
-                else:
-                    vt_str = "not found"
-
-                who_str = who.get("org") or who.get("registrar") or "N/A"
-                rows.append(f"|{ioc}|{ioc_type}|{vt_str}|{who_str}|")
-
-            parts.append("*IOC Enrichment*\n" + "\n".join(rows) + "\n")
-
-        if systems := sections.get("AFFECTED_SYSTEMS"):
-            parts.append(f"*Affected Systems*\n{systems}\n")
-
-        if iocs := sections.get("IOCS"):
-            parts.append(f"*Confirmed IOCs*\n{iocs}\n")
-
-        if actions := sections.get("RECOMMENDED_ACTIONS"):
-            parts.append(f"*Recommended Actions*\n{actions}\n")
-
+    def _format_description(self, description: str, recommended_actions: str) -> str:
+        parts = [f"*Incident Description*\n{description}\n"]
+        if recommended_actions:
+            parts.append(f"*Recommended Actions*\n{recommended_actions}\n")
         return "\n".join(parts)
-
-    def _build_labels(self, enriched_context: dict) -> list:
-        labels = {"wazuh-alert"}
-        for ioc, data in enriched_context.items():
-            if data.get("virustotal", {}).get("malicious", 0) > 0:
-                labels.add("confirmed-malicious")
-            if ioc_type := data.get("type"):
-                labels.add(f"ioc-{ioc_type}")
-        return sorted(labels)
 
     def post(self, ticket: dict) -> dict | None:
         """POST the ticket to Jira. Returns the response dict or None if not configured."""
