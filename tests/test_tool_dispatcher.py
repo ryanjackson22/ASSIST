@@ -1,6 +1,8 @@
 import json
+import pytest
 from unittest.mock import patch, MagicMock
 from agent import ToolDispatcher
+from exceptions import ToolExecutionError, UnknownToolError
 
 
 class TestToolDispatcherExtractIocs:
@@ -116,17 +118,18 @@ class TestToolDispatcherJira:
 class TestToolDispatcherEdgeCases:
     def test_dispatch_unknown_tool(self):
         dispatcher = ToolDispatcher()
-        result = json.loads(dispatcher.dispatch("nonexistent_tool", {}))
-        assert "error" in result
-        assert "Unknown tool" in result["error"]
+        with pytest.raises(UnknownToolError, match="nonexistent_tool") as exc_info:
+            dispatcher.dispatch("nonexistent_tool", {})
+        assert exc_info.value.tool_name == "nonexistent_tool"
 
     def test_dispatch_exception_handling(self):
         dispatcher = ToolDispatcher()
-        # Pass invalid input to whois_lookup to trigger an exception
+        # A tool raising an exception should produce a ToolExecutionError
         with patch.object(dispatcher._whois, "enrich", side_effect=RuntimeError("boom")):
-            result = json.loads(dispatcher.dispatch("whois_lookup", {
-                "ioc_value": "1.2.3.4",
-                "ioc_type": "ip",
-            }))
-        assert "error" in result
-        assert "boom" in result["error"]
+            with pytest.raises(ToolExecutionError, match="boom") as exc_info:
+                dispatcher.dispatch("whois_lookup", {
+                    "ioc_value": "1.2.3.4",
+                    "ioc_type": "ip",
+                })
+        assert exc_info.value.tool_name == "whois_lookup"
+        assert isinstance(exc_info.value.cause, RuntimeError)

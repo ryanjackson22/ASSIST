@@ -6,6 +6,7 @@ from anthropic import Anthropic
 
 from enrichers import IOCExtractor, VirusTotalEnricher, WhoIsEnricher
 from jira_builder import JiraTicketBuilder
+from exceptions import ToolExecutionError, UnknownToolError
 
 MODEL = "claude-sonnet-4-6"
 MAX_TOKENS = 2048
@@ -161,9 +162,11 @@ class ToolDispatcher:
             elif tool_name == "create_jira_ticket":
                 result = self._handle_jira(tool_input)
             else:
-                result = {"error": f"Unknown tool: {tool_name}"}
+                raise UnknownToolError(tool_name)
+        except ToolExecutionError:
+            raise
         except Exception as e:
-            result = {"error": f"{tool_name} failed: {str(e)}"}
+            raise ToolExecutionError(tool_name, e) from e
 
         return json.dumps(result)
 
@@ -234,9 +237,13 @@ async def run_agent_loop(alert: dict, worker_id: int) -> None:
         for block in assistant_content:
             if block.type == "tool_use":
                 print(f"  [worker-{worker_id}] Calling tool: {block.name}")
-                result = await asyncio.to_thread(
-                    dispatcher.dispatch, block.name, block.input
-                )
+                try:
+                    result = await asyncio.to_thread(
+                        dispatcher.dispatch, block.name, block.input
+                    )
+                except ToolExecutionError as e:
+                    print(f"  [worker-{worker_id}] Tool error: {e}")
+                    result = json.dumps({"error": str(e)})
                 tool_results.append({
                     "type": "tool_result",
                     "tool_use_id": block.id,

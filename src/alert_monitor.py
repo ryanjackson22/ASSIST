@@ -8,6 +8,7 @@ from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
 from agent import run_agent_loop
+from exceptions import AlertIngestionError
 
 DEFAULT_WORKERS = 2
 
@@ -36,7 +37,11 @@ class FileChangeHandler(FileSystemEventHandler):
             return
         self.last_check = current_time
 
-        self.check_for_new_content()
+        try:
+            self.check_for_new_content()
+        except AlertIngestionError as e:
+            print(f"[monitor] {e}")
+            traceback.print_exc()
 
     def check_for_new_content(self):
         try:
@@ -57,9 +62,10 @@ class FileChangeHandler(FileSystemEventHandler):
             if new_content.strip():
                 self._enqueue_alerts(new_content)
 
+        except AlertIngestionError:
+            raise
         except Exception as e:
-            print(f"Error in check_for_new_content: {e}")
-            traceback.print_exc()
+            raise AlertIngestionError(self.filepath, e) from e
 
     def _enqueue_alerts(self, new_content: str):
         """Parse JSON lines and enqueue each alert individually."""
@@ -121,7 +127,10 @@ async def async_main(filepath: str):
     try:
         while True:
             await asyncio.sleep(5)
-            await asyncio.to_thread(handler.check_for_new_content)
+            try:
+                await asyncio.to_thread(handler.check_for_new_content)
+            except AlertIngestionError as e:
+                print(f"[monitor] {e}")
     except asyncio.CancelledError:
         pass
     finally:

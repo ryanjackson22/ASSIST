@@ -1,6 +1,10 @@
 from abc import ABC, abstractmethod
 
 
+class EnricherConfigError(Exception):
+    """Raised when an enricher is missing required configuration (e.g. API keys)."""
+
+
 class Enricher(ABC):
     name: str = "base"
 
