@@ -79,3 +79,10 @@ class IOCExtractor:
             ip = match.group()
             if _is_routable(ip):
                 yield ip, 'ip'
+
+
+def extract_iocs_from_alert(alert_json: dict) -> list[dict]:
+    """Thin wrapper for tool dispatcher — accepts a single alert, returns dicts."""
+    extractor = IOCExtractor()
+    iocs = extractor.extract([alert_json])
+    return [{"value": v, "type": t} for v, t in iocs]

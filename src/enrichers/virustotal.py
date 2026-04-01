@@ -1,6 +1,6 @@
 import os
 import requests
-from .base import Enricher
+from .base import Enricher, EnricherConfigError
 
 
 class VirusTotalEnricher(Enricher):
@@ -10,7 +10,7 @@ class VirusTotalEnricher(Enricher):
     def __init__(self):
         api_key = os.getenv("VT_API_KEY")
         if not api_key:
-            raise ValueError("VT_API_KEY environment variable not set")
+            raise EnricherConfigError("VT_API_KEY environment variable not set")
         self._headers = {"x-apikey": api_key}
 
     def enrich(self, ioc_value: str, ioc_type: str) -> dict:
