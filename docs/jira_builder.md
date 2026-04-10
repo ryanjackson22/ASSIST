@@ -1,0 +1,127 @@
+# Jira Ticket Builder
+
+## Overview
+
+The Jira ticket builder (`src/jira_builder.py`) creates Jira issues from triage findings. When the agent determines that a Wazuh alert is malicious or requires analyst attention, it calls this module to post a structured incident ticket to a Jira project via the REST API v2.
+
+If Jira credentials are not configured, the builder gracefully degrades by returning the ticket payload without posting, allowing the pipeline to run in a "dry run" mode.
+
+## How It Works
+
+1. On instantiation, `JiraTicketBuilder` reads four environment variables for Jira connectivity. If any are missing, the builder marks itself as unable to post (`_can_post = False`).
+2. When `create_ticket()` is called, it:
+   - Formats the description by combining the incident description and recommended actions into a Jira-markup string.
+   - Maps the agent's priority label (Critical/High/Medium/Low) to Jira's priority names using `_PRIORITY_MAP`.
+   - Calls `post()` to submit the ticket.
+3. If Jira is configured, `post()` sends a POST request to `/rest/api/2/issue` with Basic authentication (base64-encoded email:token) and returns the created issue's key and URL.
+4. If Jira is not configured, `create_ticket()` returns a `"skipped"` status along with the full ticket payload for logging or debugging.
+
+## Key Classes and Functions
+
+### `JiraTicketBuilder`
+
+| Method | Description |
+|---|---|
+| `__init__()` | Reads Jira configuration from environment variables. Sets `_can_post` flag. |
+| `create_ticket(summary, description, priority, recommended_actions, labels)` | Main entry point. Builds, formats, and posts a ticket. Returns a status dict. |
+| `_format_description(description, recommended_actions)` | Combines the incident description and recommended actions into Jira wiki markup with bold headers. |
+| `post(ticket)` | Sends the ticket to Jira via REST API. Returns the response JSON on success, or `None` if credentials are not configured. |
+
+### `_PRIORITY_MAP`
+
+Maps agent priority strings to Jira priority names:
+
+| Agent Priority | Jira Priority |
+|---|---|
+| `"Critical"` | `"Highest"` |
+| `"High"` | `"High"` |
+| `"Medium"` | `"Medium"` |
+| `"Low"` | `"Low"` |
+
+Unmapped priorities default to `"Medium"`.
+
+## Inputs and Outputs
+
+### Inputs (`create_ticket`)
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `summary` | `str` | Yes | Concise ticket title describing the incident. |
+| `description` | `str` | Yes | Detailed description of the alert and triage findings. |
+| `priority` | `str` | Yes | One of `"Critical"`, `"High"`, `"Medium"`, `"Low"`. |
+| `recommended_actions` | `str` | Yes | Prioritized response steps for the analyst. |
+| `labels` | `list[str]` | No | Labels for the ticket. Defaults to `["wazuh-alert"]`. |
+
+### Outputs
+
+**Ticket created successfully:**
+```json
+{
+  "status": "created",
+  "key": "SOC-1234",
+  "url": "https://yourorg.atlassian.net/browse/SOC-1234"
+}
+```
+
+**Jira not configured (dry run):**
+```json
+{
+  "status": "skipped",
+  "reason": "Jira credentials not configured",
+  "ticket_payload": {
+    "summary": "Suspicious outbound connection to known C2 server",
+    "description": "*Incident Description*\n...\n\n*Recommended Actions*\n...\n",
+    "priority": "High",
+    "labels": ["wazuh-alert", "ioc-ip"]
+  }
+}
+```
+
+## Configuration
+
+All configuration is via environment variables:
+
+| Variable | Required | Description |
+|---|---|---|
+| `JIRA_URL` | Yes | Base URL of your Jira instance (e.g., `https://yourorg.atlassian.net`). Trailing slashes are stripped. |
+| `JIRA_PROJECT` | Yes | Project key where tickets are created (e.g., `SOC`). |
+| `JIRA_EMAIL` | Yes | Email address for Jira API authentication. |
+| `JIRA_API_TOKEN` | Yes | Jira API token (used with Basic auth). |
+
+If any of these four variables are missing, the builder will not post to Jira but will still return the ticket payload.
+
+## Jira API Details
+
+- **Endpoint**: `POST /rest/api/2/issue`
+- **Authentication**: Basic auth with base64-encoded `email:api_token`.
+- **Issue type**: Hardcoded to `"Email request"`.
+- **Timeout**: 15 seconds.
+
+## Dependencies
+
+- `requests` -- HTTP client for Jira API calls.
+- `base64` -- Encoding credentials for Basic auth (standard library).
+
+## Usage Example
+
+```python
+import os
+
+os.environ["JIRA_URL"] = "https://yourorg.atlassian.net"
+os.environ["JIRA_PROJECT"] = "SOC"
+os.environ["JIRA_EMAIL"] = "soc-bot@yourorg.com"
+os.environ["JIRA_API_TOKEN"] = "your-api-token"
+
+from jira_builder import JiraTicketBuilder
+
+builder = JiraTicketBuilder()
+result = builder.create_ticket(
+    summary="Suspicious outbound connection to known C2",
+    description="Alert triggered by Wazuh rule 100002...",
+    priority="High",
+    recommended_actions="1. Block IP at firewall\n2. Isolate host\n3. Investigate lateral movement",
+    labels=["wazuh-alert", "ioc-ip", "confirmed-malicious"],
+)
+print(result)
+# {"status": "created", "key": "SOC-1234", "url": "https://yourorg.atlassian.net/browse/SOC-1234"}
+```
