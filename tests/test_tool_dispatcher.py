@@ -1,5 +1,6 @@
 import json
 import pytest
+import requests
 from unittest.mock import patch, MagicMock
 from agent import ToolDispatcher
 from exceptions import ToolExecutionError, UnknownToolError
@@ -53,6 +54,50 @@ class TestToolDispatcherVirusTotal:
         }))
         assert result["found"] is True
         assert result["malicious"] == 15
+
+    @patch.dict("os.environ", {"VT_API_KEY": "fake-key"})
+    @patch("enrichers.virustotal.time.sleep")
+    @patch("enrichers.virustotal.requests.get")
+    def test_dispatch_virustotal_rate_limited(self, mock_get, mock_sleep):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 429
+        mock_get.return_value = mock_resp
+
+        dispatcher = ToolDispatcher()
+        result = json.loads(dispatcher.dispatch("virustotal_lookup", {
+            "ioc_value": "203.0.113.42",
+            "ioc_type": "ip",
+        }))
+        assert result["error"] == "rate_limited"
+        assert mock_get.call_count == 4  # 1 initial + 3 retries
+        assert mock_sleep.call_count == 3
+        mock_sleep.assert_any_call(15)
+        mock_sleep.assert_any_call(30)
+        mock_sleep.assert_any_call(60)
+
+    @patch.dict("os.environ", {"VT_API_KEY": "fake-key"})
+    @patch("enrichers.virustotal.requests.get")
+    def test_dispatch_virustotal_connection_error(self, mock_get):
+        mock_get.side_effect = requests.ConnectionError("network down")
+
+        dispatcher = ToolDispatcher()
+        result = json.loads(dispatcher.dispatch("virustotal_lookup", {
+            "ioc_value": "203.0.113.42",
+            "ioc_type": "ip",
+        }))
+        assert result["error"] == "connection_failed"
+
+    @patch.dict("os.environ", {"VT_API_KEY": "fake-key"})
+    @patch("enrichers.virustotal.requests.get")
+    def test_dispatch_virustotal_timeout(self, mock_get):
+        mock_get.side_effect = requests.Timeout("timed out")
+
+        dispatcher = ToolDispatcher()
+        result = json.loads(dispatcher.dispatch("virustotal_lookup", {
+            "ioc_value": "203.0.113.42",
+            "ioc_type": "ip",
+        }))
+        assert result["error"] == "timeout"
 
 
 class TestToolDispatcherWhois:
