@@ -17,4 +17,7 @@ Thumbs.db
 
 # IDE
 .idea/
-keys.env
+
+# Python bytecode
+__pycache__/
+*.pyc
