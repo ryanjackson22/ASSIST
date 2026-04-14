@@ -29,7 +29,15 @@ Priority guidelines for Jira tickets:
 - Medium: unusual activity that warrants investigation but no confirmed malice
 - Low: policy violations, informational alerts that need documentation
 
-Always provide clear, actionable recommended_actions in your tickets."""
+Always provide clear, actionable recommended_actions in your tickets.
+
+If a virustotal_lookup returns a response with "deferred": true, the VirusTotal API rate limit \
+has been reached. Do NOT retry it immediately. Instead:
+- Continue with other enrichment tools (whois_lookup, extract_iocs) and other IOCs.
+- After you have completed all other available enrichment, retry any deferred \
+virustotal_lookup calls (the response includes the ioc_value and ioc_type to retry).
+- If the retry is still deferred, proceed with your triage decision using the information \
+you have — note that VT data was unavailable due to rate limiting."""
 
 TOOL_DEFINITIONS = [
     {

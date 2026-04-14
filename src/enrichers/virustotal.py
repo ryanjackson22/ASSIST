@@ -6,9 +6,6 @@ from .base import Enricher, EnricherConfigError
 
 logger = logging.getLogger(__name__)
 
-_MAX_RETRIES = 3
-_BACKOFF_SCHEDULE = [15, 30, 60]
-
 
 class VirusTotalEnricher(Enricher):
     name = "virustotal"
@@ -19,46 +16,71 @@ class VirusTotalEnricher(Enricher):
         if not api_key:
             raise EnricherConfigError("VT_API_KEY environment variable not set")
         self._headers = {"x-apikey": api_key}
+        self._remaining: int | None = None
+        self._reset_time: float = 0.0
 
     def enrich(self, ioc_value: str, ioc_type: str) -> dict:
         url = self._endpoint(ioc_value, ioc_type)
         if not url:
             return {"skipped": True, "reason": f"unsupported type: {ioc_type}"}
 
-        for attempt in range(_MAX_RETRIES + 1):
-            try:
-                resp = requests.get(url, headers=self._headers, timeout=10)
-            except requests.ConnectionError:
-                return {"error": "connection_failed", "message": "Could not reach VirusTotal API"}
-            except requests.Timeout:
-                return {"error": "timeout", "message": "VirusTotal API request timed out"}
+        if self._is_rate_limited():
+            logger.info("VT quota exhausted, deferring (resets at %s)", self._reset_time)
+            return self._build_deferred(ioc_value, ioc_type)
 
-            if resp.status_code == 404:
-                return {"found": False}
+        try:
+            resp = requests.get(url, headers=self._headers, timeout=10)
+        except requests.ConnectionError:
+            return {"error": "connection_failed", "message": "Could not reach VirusTotal API"}
+        except requests.Timeout:
+            return {"error": "timeout", "message": "VirusTotal API request timed out"}
 
-            if resp.status_code == 429:
-                if attempt < _MAX_RETRIES:
-                    delay = _BACKOFF_SCHEDULE[attempt]
-                    logger.info(f"VT rate-limited, retrying in {delay}s (attempt {attempt + 1}/{_MAX_RETRIES})")
-                    time.sleep(delay)
-                    continue
-                return {"error": "rate_limited", "message": "VirusTotal rate limit exceeded after retries"}
+        self._update_rate_limit_state(resp)
 
-            resp.raise_for_status()
+        if resp.status_code == 404:
+            return {"found": False}
 
-            stats = (
-                resp.json()
-                .get("data", {})
-                .get("attributes", {})
-                .get("last_analysis_stats", {})
-            )
-            return {
-                "found": True,
-                "malicious": stats.get("malicious", 0),
-                "suspicious": stats.get("suspicious", 0),
-                "harmless": stats.get("harmless", 0),
-                "undetected": stats.get("undetected", 0),
-            }
+        if resp.status_code == 429:
+            if resp.headers.get("x-ratelimit-reset") is None:
+                self._reset_time = time.time() + 60
+            self._remaining = 0
+            logger.info("VT returned 429, deferring (resets at %s)", self._reset_time)
+            return self._build_deferred(ioc_value, ioc_type)
+
+        resp.raise_for_status()
+
+        stats = (
+            resp.json()
+            .get("data", {})
+            .get("attributes", {})
+            .get("last_analysis_stats", {})
+        )
+        return {
+            "found": True,
+            "malicious": stats.get("malicious", 0),
+            "suspicious": stats.get("suspicious", 0),
+            "harmless": stats.get("harmless", 0),
+            "undetected": stats.get("undetected", 0),
+        }
+
+    def _is_rate_limited(self) -> bool:
+        return self._remaining == 0 and time.time() < self._reset_time
+
+    def _build_deferred(self, ioc_value: str, ioc_type: str) -> dict:
+        return {
+            "deferred": True,
+            "retry_after": self._reset_time,
+            "ioc_value": ioc_value,
+            "ioc_type": ioc_type,
+        }
+
+    def _update_rate_limit_state(self, resp: requests.Response) -> None:
+        remaining = resp.headers.get("x-ratelimit-remaining")
+        reset_ts = resp.headers.get("x-ratelimit-reset")
+        if remaining is not None:
+            self._remaining = int(remaining)
+        if reset_ts is not None:
+            self._reset_time = float(reset_ts)
 
     def _endpoint(self, value: str, ioc_type: str) -> str | None:
         return {
