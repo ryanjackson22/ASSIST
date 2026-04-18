@@ -1,7 +1,8 @@
-import os
 import time
 import logging
 import requests
+
+from config import config
 from .base import Enricher, EnricherConfigError
 
 logger = logging.getLogger(__name__)
@@ -9,10 +10,9 @@ logger = logging.getLogger(__name__)
 
 class VirusTotalEnricher(Enricher):
     name = "virustotal"
-    _BASE = "https://www.virustotal.com/api/v3"
 
     def __init__(self):
-        api_key = os.getenv("VT_API_KEY")
+        api_key = config.vt_api_key
         if not api_key:
             raise EnricherConfigError("VT_API_KEY environment variable not set")
         self._headers = {"x-apikey": api_key}
@@ -29,7 +29,7 @@ class VirusTotalEnricher(Enricher):
             return self._build_deferred(ioc_value, ioc_type)
 
         try:
-            resp = requests.get(url, headers=self._headers, timeout=10)
+            resp = requests.get(url, headers=self._headers, timeout=config.vt_timeout)
         except requests.ConnectionError:
             return {"error": "connection_failed", "message": "Could not reach VirusTotal API"}
         except requests.Timeout:
@@ -42,7 +42,7 @@ class VirusTotalEnricher(Enricher):
 
         if resp.status_code == 429:
             if resp.headers.get("x-ratelimit-reset") is None:
-                self._reset_time = time.time() + 60
+                self._reset_time = time.time() + config.vt_rate_limit_fallback_seconds
             self._remaining = 0
             logger.info("VT returned 429, deferring (resets at %s)", self._reset_time)
             return self._build_deferred(ioc_value, ioc_type)
@@ -83,9 +83,10 @@ class VirusTotalEnricher(Enricher):
             self._reset_time = float(reset_ts)
 
     def _endpoint(self, value: str, ioc_type: str) -> str | None:
+        base = config.vt_base_url
         return {
-            "ip":     f"{self._BASE}/ip_addresses/{value}",
-            "domain": f"{self._BASE}/domains/{value}",
-            "md5":    f"{self._BASE}/files/{value}",
-            "sha256": f"{self._BASE}/files/{value}",
+            "ip":     f"{base}/ip_addresses/{value}",
+            "domain": f"{base}/domains/{value}",
+            "md5":    f"{base}/files/{value}",
+            "sha256": f"{base}/files/{value}",
         }.get(ioc_type)

@@ -1,6 +1,7 @@
-import os
 from base64 import b64encode
 import requests
+
+from config import config
 
 _PRIORITY_MAP = {
     "Critical": "Highest",
@@ -12,10 +13,10 @@ _PRIORITY_MAP = {
 
 class JiraTicketBuilder:
     def __init__(self):
-        self.jira_url = os.getenv("JIRA_URL", "").rstrip("/")
-        self.project_key = os.getenv("JIRA_PROJECT")
-        self.email = os.getenv("JIRA_EMAIL")
-        self.api_token = os.getenv("JIRA_API_TOKEN")
+        self.jira_url = config.jira_url
+        self.project_key = config.jira_project
+        self.email = config.jira_email
+        self.api_token = config.jira_api_token
         self._can_post = all([self.jira_url, self.project_key, self.email, self.api_token])
 
     def create_ticket(
@@ -31,7 +32,7 @@ class JiraTicketBuilder:
         Returns a dict with the ticket key/URL or an error/status message.
         """
         if labels is None:
-            labels = ["wazuh-alert"]
+            labels = [config.jira_default_label]
 
         full_description = self._format_description(description, recommended_actions)
         jira_priority = _PRIORITY_MAP.get(priority, "Medium")
@@ -79,7 +80,7 @@ class JiraTicketBuilder:
                 "project": {"key": self.project_key},
                 "summary": ticket["summary"],
                 "description": ticket["description"],
-                "issuetype": {"name": "Email request"},
+                "issuetype": {"name": config.jira_issuetype},
                 "priority": {"name": ticket["priority"]},
                 "labels": ticket["labels"],
             }
@@ -89,7 +90,7 @@ class JiraTicketBuilder:
             f"{self.jira_url}/rest/api/2/issue",
             json=payload,
             headers=headers,
-            timeout=15,
+            timeout=config.jira_timeout,
         )
         resp.raise_for_status()
         return resp.json()

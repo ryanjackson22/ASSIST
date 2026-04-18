@@ -1,11 +1,12 @@
 import requests
 import whois
+
+from config import config
 from .base import Enricher
 
 
 class WhoIsEnricher(Enricher):
     name = "whois"
-    _RDAP = "https://rdap.arin.net/registry/ip"
 
     def enrich(self, ioc_value: str, ioc_type: str) -> dict:
         if ioc_type == "ip":
@@ -16,9 +17,9 @@ class WhoIsEnricher(Enricher):
 
     def _ip_rdap(self, ip: str) -> dict:
         resp = requests.get(
-            f"{self._RDAP}/{ip}",
+            f"{config.rdap_base_url}/{ip}",
             headers={"Accept": "application/rdap+json"},
-            timeout=10,
+            timeout=config.whois_timeout,
         )
         if resp.status_code != 200:
             return {"error": f"RDAP returned HTTP {resp.status_code}"}

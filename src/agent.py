@@ -1,15 +1,12 @@
-import os
 import json
 import asyncio
 import traceback
 from anthropic import Anthropic
 
+from config import config
 from enrichers import IOCExtractor, VirusTotalEnricher, WhoIsEnricher
 from jira_builder import JiraTicketBuilder
 from exceptions import ToolExecutionError, UnknownToolError
-
-MODEL = "claude-sonnet-4-6"
-MAX_TOKENS = 2048
 
 SYSTEM_PROMPT = """You are a SOC triage agent. You receive a single Wazuh security alert and must \
 determine whether it is malicious or requires analyst attention.
@@ -149,7 +146,7 @@ class ToolDispatcher:
         self._jira = JiraTicketBuilder()
 
         self._vt = None
-        if os.getenv("VT_API_KEY"):
+        if config.vt_api_key:
             try:
                 self._vt = VirusTotalEnricher()
                 print("  [tools] VirusTotal: enabled")
@@ -197,13 +194,13 @@ class ToolDispatcher:
             description=tool_input["description"],
             priority=tool_input["priority"],
             recommended_actions=tool_input["recommended_actions"],
-            labels=tool_input.get("labels", ["wazuh-alert"]),
+            labels=tool_input.get("labels", [config.jira_default_label]),
         )
 
 
 async def run_agent_loop(alert: dict, worker_id: int) -> None:
     """Run a full agentic triage loop for a single alert."""
-    client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    client = Anthropic(api_key=config.anthropic_api_key)
     dispatcher = ToolDispatcher()
 
     alert_text = json.dumps(alert, indent=2)
@@ -217,8 +214,8 @@ async def run_agent_loop(alert: dict, worker_id: int) -> None:
     while True:
         response = await asyncio.to_thread(
             client.messages.create,
-            model=MODEL,
-            max_tokens=MAX_TOKENS,
+            model=config.model,
+            max_tokens=config.max_tokens,
             system=SYSTEM_PROMPT,
             tools=TOOL_DEFINITIONS,
             messages=messages,
