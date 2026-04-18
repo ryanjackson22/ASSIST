@@ -2,6 +2,7 @@ import sys
 import time
 import os
 import json
+import signal
 import asyncio
 import traceback
 
@@ -66,11 +67,24 @@ class FileChangeHandler:
                   f"queue depth: {self._queue.qsize()}")
 
 
-async def worker(queue: asyncio.Queue, worker_id: int):
-    """Pull alerts from the queue and run agentic triage."""
+async def worker(queue: asyncio.Queue, worker_id: int, shutdown_event: asyncio.Event):
+    """Pull alerts from the queue and run agentic triage.
+
+    On shutdown: stops pulling new alerts but finishes the one currently in hand.
+    """
     print(f"[worker-{worker_id}] Ready")
-    while True:
-        alert = await queue.get()
+    while not shutdown_event.is_set():
+        get_task = asyncio.create_task(queue.get())
+        stop_task = asyncio.create_task(shutdown_event.wait())
+        done, _ = await asyncio.wait(
+            {get_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if get_task not in done:
+            get_task.cancel()
+            break
+        stop_task.cancel()
+
+        alert = get_task.result()
         try:
             await run_agent_loop(alert, worker_id)
         except Exception as e:
@@ -78,6 +92,7 @@ async def worker(queue: asyncio.Queue, worker_id: int):
             traceback.print_exc()
         finally:
             queue.task_done()
+    print(f"[worker-{worker_id}] Stopped")
 
 
 async def async_main(filepath: str):
@@ -85,32 +100,68 @@ async def async_main(filepath: str):
     num_workers = config.agent_workers
     queue: asyncio.Queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
+    shutdown_event = asyncio.Event()
 
-    # Start workers
-    workers = []
-    for i in range(num_workers):
-        task = asyncio.create_task(worker(queue, i))
-        workers.append(task)
+    workers = [
+        asyncio.create_task(worker(queue, i, shutdown_event))
+        for i in range(num_workers)
+    ]
+
+    def request_shutdown(signame: str):
+        if shutdown_event.is_set():
+            print(f"\n[monitor] Second {signame} received — cancelling in-flight workers")
+            for w in workers:
+                if not w.done():
+                    w.cancel()
+            return
+        print(f"\n[monitor] Received {signame}, draining (press again to force exit)...")
+        shutdown_event.set()
+
+    for signame in ("SIGINT", "SIGTERM"):
+        try:
+            loop.add_signal_handler(getattr(signal, signame), request_shutdown, signame)
+        except NotImplementedError:
+            pass  # Windows / unsupported platforms — fall back to KeyboardInterrupt
 
     handler = FileChangeHandler(filepath, queue, loop)
 
     print(f"\nMonitoring: {filepath}")
     print(f"Workers: {num_workers}")
     print(f"Poll interval: {config.monitor_poll_interval}s")
+    print(f"Drain timeout: {config.drain_timeout}s")
     print("Press Ctrl+C to stop\n")
 
     try:
-        while True:
-            await asyncio.sleep(config.monitor_poll_interval)
+        while not shutdown_event.is_set():
+            try:
+                await asyncio.wait_for(
+                    shutdown_event.wait(), timeout=config.monitor_poll_interval
+                )
+                break
+            except asyncio.TimeoutError:
+                pass
             try:
                 await asyncio.to_thread(handler.check_for_new_content)
             except AlertIngestionError as e:
                 print(f"[monitor] {e}")
-    except asyncio.CancelledError:
-        pass
     finally:
-        for w in workers:
-            w.cancel()
+        print("[monitor] Waiting for workers to finish current alerts...")
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*workers, return_exceptions=True),
+                timeout=config.drain_timeout,
+            )
+            print("[monitor] All workers finished cleanly")
+        except asyncio.TimeoutError:
+            still_running = sum(1 for w in workers if not w.done())
+            print(
+                f"[monitor] Drain timeout ({config.drain_timeout}s) reached — "
+                f"forcing exit with {still_running} worker(s) still in-flight"
+            )
+            for w in workers:
+                if not w.done():
+                    w.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
 
 def main():
@@ -128,6 +179,7 @@ def main():
     try:
         asyncio.run(async_main(filepath))
     except KeyboardInterrupt:
+        # Fallback for platforms where add_signal_handler isn't available.
         print("\nStopping monitor...")
     print("Monitor stopped.")
 

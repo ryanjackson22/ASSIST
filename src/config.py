@@ -102,5 +102,9 @@ class _Config:
     def monitor_poll_interval(self) -> int:
         return int(os.getenv("MONITOR_POLL_INTERVAL", "1"))
 
+    @property
+    def drain_timeout(self) -> int:
+        return int(os.getenv("AGENT_DRAIN_TIMEOUT", "60"))
+
 
 config = _Config()
