@@ -34,7 +34,15 @@ has been reached. Do NOT retry it immediately. Instead:
 - After you have completed all other available enrichment, retry any deferred \
 virustotal_lookup calls (the response includes the ioc_value and ioc_type to retry).
 - If the retry is still deferred, proceed with your triage decision using the information \
-you have — note that VT data was unavailable due to rate limiting."""
+you have — note that VT data was unavailable due to rate limiting.
+
+If any tool returns a response containing "retryable": true (e.g. connection_failed, timeout, \
+or a transient lookup failure), the underlying service had a transient problem that already \
+exhausted code-level retries. Do NOT retry it back-to-back. Instead:
+- Move on to other tools and other IOCs first.
+- After all other enrichment is complete, retry the failed call ONCE.
+- If it fails again, proceed with triage using the information you have and note the gap \
+in your ticket description."""
 
 TOOL_DEFINITIONS = [
     {
@@ -200,7 +208,11 @@ class ToolDispatcher:
 
 async def run_agent_loop(alert: dict, worker_id: int) -> None:
     """Run a full agentic triage loop for a single alert."""
-    client = Anthropic(api_key=config.anthropic_api_key)
+    client = Anthropic(
+        api_key=config.anthropic_api_key,
+        max_retries=config.anthropic_max_retries,
+        timeout=config.anthropic_timeout,
+    )
     dispatcher = ToolDispatcher()
 
     alert_text = json.dumps(alert, indent=2)

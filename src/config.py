@@ -71,6 +71,28 @@ class _Config:
     def whois_timeout(self) -> int:
         return int(os.getenv("WHOIS_TIMEOUT", "10"))
 
+    # Retry / backoff (applies to all external HTTP calls)
+    @property
+    def retry_max_attempts(self) -> int:
+        return int(os.getenv("RETRY_MAX_ATTEMPTS", "3"))
+
+    @property
+    def retry_base_delay(self) -> float:
+        return float(os.getenv("RETRY_BASE_DELAY", "1.0"))
+
+    @property
+    def retry_max_delay(self) -> float:
+        return float(os.getenv("RETRY_MAX_DELAY", "30.0"))
+
+    # Anthropic SDK transport-level retries / timeout
+    @property
+    def anthropic_max_retries(self) -> int:
+        return int(os.getenv("ANTHROPIC_MAX_RETRIES", "2"))
+
+    @property
+    def anthropic_timeout(self) -> float:
+        return float(os.getenv("ANTHROPIC_TIMEOUT", "60.0"))
+
     # Alert Monitor
     @property
     def agent_workers(self) -> int:

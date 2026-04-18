@@ -65,6 +65,7 @@ class TestJiraTicketBuilder:
     @patch("jira_builder.requests.post")
     def test_post_with_credentials(self, mock_post):
         mock_resp = MagicMock()
+        mock_resp.status_code = 201
         mock_resp.json.return_value = {"key": "SOC-123"}
         mock_resp.raise_for_status = MagicMock()
         mock_post.return_value = mock_resp
