@@ -2,6 +2,7 @@ from base64 import b64encode
 import requests
 
 from config import config
+from retry import request_with_retry
 
 _PRIORITY_MAP = {
     "Critical": "Highest",
@@ -86,7 +87,8 @@ class JiraTicketBuilder:
             }
         }
 
-        resp = requests.post(
+        resp = request_with_retry(
+            requests.post,
             f"{self.jira_url}/rest/api/2/issue",
             json=payload,
             headers=headers,

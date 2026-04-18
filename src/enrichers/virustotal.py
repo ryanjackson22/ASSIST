@@ -3,6 +3,7 @@ import logging
 import requests
 
 from config import config
+from retry import request_with_retry
 from .base import Enricher, EnricherConfigError
 
 logger = logging.getLogger(__name__)
@@ -29,11 +30,11 @@ class VirusTotalEnricher(Enricher):
             return self._build_deferred(ioc_value, ioc_type)
 
         try:
-            resp = requests.get(url, headers=self._headers, timeout=config.vt_timeout)
+            resp = request_with_retry(requests.get, url, headers=self._headers, timeout=config.vt_timeout)
         except requests.ConnectionError:
-            return {"error": "connection_failed", "message": "Could not reach VirusTotal API"}
+            return {"error": "connection_failed", "message": "Could not reach VirusTotal API", "retryable": True}
         except requests.Timeout:
-            return {"error": "timeout", "message": "VirusTotal API request timed out"}
+            return {"error": "timeout", "message": "VirusTotal API request timed out", "retryable": True}
 
         self._update_rate_limit_state(resp)
 

@@ -6,6 +6,14 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 
+@pytest.fixture(autouse=True)
+def _disable_retries(monkeypatch):
+    """Default tests to a single attempt so retry backoff doesn't slow the suite.
+    Tests that exercise retry behavior set RETRY_MAX_ATTEMPTS explicitly."""
+    monkeypatch.setenv("RETRY_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("RETRY_BASE_DELAY", "0")
+
+
 @pytest.fixture
 def sample_alert_malicious():
     """Wazuh alert with a known-bad public IP and SHA256 hash."""

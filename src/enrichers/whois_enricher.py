@@ -2,6 +2,7 @@ import requests
 import whois
 
 from config import config
+from retry import request_with_retry, retry_call
 from .base import Enricher
 
 
@@ -16,11 +17,16 @@ class WhoIsEnricher(Enricher):
         return {"skipped": True, "reason": f"not applicable for type: {ioc_type}"}
 
     def _ip_rdap(self, ip: str) -> dict:
-        resp = requests.get(
-            f"{config.rdap_base_url}/{ip}",
-            headers={"Accept": "application/rdap+json"},
-            timeout=config.whois_timeout,
-        )
+        try:
+            resp = request_with_retry(
+                requests.get,
+                f"{config.rdap_base_url}/{ip}",
+                headers={"Accept": "application/rdap+json"},
+                timeout=config.whois_timeout,
+            )
+        except (requests.ConnectionError, requests.Timeout) as e:
+            return {"error": f"rdap_unreachable: {type(e).__name__}", "retryable": True}
+
         if resp.status_code != 200:
             return {"error": f"RDAP returned HTTP {resp.status_code}"}
 
@@ -42,7 +48,7 @@ class WhoIsEnricher(Enricher):
 
     def _domain_whois(self, domain: str) -> dict:
         try:
-            w = whois.whois(domain)
+            w = retry_call(whois.whois, domain)
             return {
                 "registrar": w.registrar or "N/A",
                 "creation_date": str(w.creation_date) if w.creation_date else "N/A",
@@ -50,4 +56,4 @@ class WhoIsEnricher(Enricher):
                 "org": w.org or "N/A",
             }
         except Exception as e:
-            return {"error": str(e)}
+            return {"error": str(e), "retryable": True}
