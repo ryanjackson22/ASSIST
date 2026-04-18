@@ -29,3 +29,14 @@ class UnknownToolError(ToolExecutionError):
 
     def __str__(self):
         return self.message
+
+
+class UnknownIssueTypeError(AssistError):
+    """Raised when a Jira ticket is requested with an issuetype outside the allowed set."""
+
+    def __init__(self, issuetype: str, valid: tuple[str, ...]):
+        self.issuetype = issuetype
+        self.valid = valid
+        super().__init__(
+            f"Unknown issuetype '{issuetype}'. Valid: {', '.join(valid)}"
+        )

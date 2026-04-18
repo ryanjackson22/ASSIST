@@ -130,6 +130,7 @@ class TestEnricherRetryIntegration:
         with patch("jira_builder.requests.post", side_effect=[bad, bad, ok]) as mock_post:
             result = builder.create_ticket(
                 summary="s", description="d", priority="High",
+                issuetype="Security Incident",
                 recommended_actions="a", labels=["wazuh-alert"],
             )
 

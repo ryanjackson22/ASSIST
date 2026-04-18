@@ -1,5 +1,7 @@
+import pytest
 from unittest.mock import patch, MagicMock
-from jira_builder import JiraTicketBuilder
+from jira_builder import JiraTicketBuilder, VALID_ISSUETYPES
+from exceptions import UnknownIssueTypeError
 
 
 class TestJiraTicketBuilder:
@@ -10,6 +12,7 @@ class TestJiraTicketBuilder:
             summary="Test alert",
             description="Something bad happened",
             priority="High",
+            issuetype="Security Incident",
             recommended_actions="Block the IP",
             labels=["wazuh-alert", "ioc-ip"],
         )
@@ -17,6 +20,7 @@ class TestJiraTicketBuilder:
         assert "not configured" in result["reason"]
         assert result["ticket_payload"]["summary"] == "Test alert"
         assert result["ticket_payload"]["priority"] == "High"
+        assert result["ticket_payload"]["issuetype"] == "Security Incident"
 
     def test_priority_mapping(self):
         builder = JiraTicketBuilder()
@@ -30,9 +34,35 @@ class TestJiraTicketBuilder:
                 summary="Test",
                 description="Desc",
                 priority=priority,
+                issuetype="Suspicious Activity",
                 recommended_actions="Actions",
             )
             assert result["ticket_payload"]["priority"] == expected
+
+    def test_invalid_issuetype_raises(self):
+        builder = JiraTicketBuilder()
+        with pytest.raises(UnknownIssueTypeError) as exc_info:
+            builder.create_ticket(
+                summary="Test",
+                description="Desc",
+                priority="Medium",
+                issuetype="Email request",
+                recommended_actions="Actions",
+            )
+        assert exc_info.value.issuetype == "Email request"
+        assert exc_info.value.valid == VALID_ISSUETYPES
+
+    def test_all_valid_issuetypes_accepted(self):
+        builder = JiraTicketBuilder()
+        for it in VALID_ISSUETYPES:
+            result = builder.create_ticket(
+                summary="Test",
+                description="Desc",
+                priority="Medium",
+                issuetype=it,
+                recommended_actions="Actions",
+            )
+            assert result["ticket_payload"]["issuetype"] == it
 
     def test_format_description(self):
         builder = JiraTicketBuilder()
@@ -51,6 +81,7 @@ class TestJiraTicketBuilder:
             summary="Test",
             description="Desc",
             priority="Medium",
+            issuetype="Policy Violation",
             recommended_actions="Actions",
             labels=None,
         )
@@ -75,6 +106,7 @@ class TestJiraTicketBuilder:
             summary="Malicious IP detected",
             description="Outbound connection to C2",
             priority="Critical",
+            issuetype="Security Incident",
             recommended_actions="Block immediately",
             labels=["wazuh-alert", "confirmed-malicious"],
         )
@@ -90,4 +122,5 @@ class TestJiraTicketBuilder:
         assert fields["project"]["key"] == "SOC"
         assert fields["summary"] == "Malicious IP detected"
         assert fields["priority"]["name"] == "Highest"
+        assert fields["issuetype"]["name"] == "Security Incident"
         assert "confirmed-malicious" in fields["labels"]

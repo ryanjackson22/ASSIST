@@ -5,7 +5,7 @@ from anthropic import Anthropic
 
 from config import config
 from enrichers import IOCExtractor, VirusTotalEnricher, WhoIsEnricher
-from jira_builder import JiraTicketBuilder
+from jira_builder import JiraTicketBuilder, VALID_ISSUETYPES
 from exceptions import ToolExecutionError, UnknownToolError
 
 SYSTEM_PROMPT = """You are a SOC triage agent. You receive a single Wazuh security alert and must \
@@ -25,6 +25,16 @@ Priority guidelines for Jira tickets:
 - High: suspicious outbound connections to flagged IPs/domains, known-bad hashes
 - Medium: unusual activity that warrants investigation but no confirmed malice
 - Low: policy violations, informational alerts that need documentation
+
+Issuetype guidelines (pick exactly one per ticket):
+- Security Incident: confirmed malicious / active threat — high VT detections, C2 traffic, \
+lateral movement, data exfiltration, known-bad hashes in use. Usually pairs with Critical/High.
+- Suspicious Activity: warrants investigation but no confirmed malice — unusual patterns, \
+moderate VT detections, unexplained behavior. Usually pairs with Medium.
+- Threat Intel Match: an IOC has a reputation hit (VT/WhoIs flagged) but the alert itself is \
+low-severity or the IOC is not yet confirmed in active use. Reporting-friendly bucket.
+- Policy Violation: compliance or informational — unauthorized software, policy breach, \
+no threat signal. Usually pairs with Low.
 
 Always provide clear, actionable recommended_actions in your tickets.
 
@@ -129,6 +139,17 @@ TOOL_DEFINITIONS = [
                     "enum": ["Critical", "High", "Medium", "Low"],
                     "description": "Ticket priority based on severity assessment.",
                 },
+                "issuetype": {
+                    "type": "string",
+                    "enum": list(VALID_ISSUETYPES),
+                    "description": (
+                        "Classification bucket for the ticket. "
+                        "Security Incident: confirmed malicious/active threat. "
+                        "Suspicious Activity: warrants investigation, no confirmed malice. "
+                        "Threat Intel Match: IOC reputation hit without confirmed active use. "
+                        "Policy Violation: compliance/informational — no threat signal."
+                    ),
+                },
                 "recommended_actions": {
                     "type": "string",
                     "description": "Prioritized list of response steps for the analyst.",
@@ -139,7 +160,7 @@ TOOL_DEFINITIONS = [
                     "description": "Labels for the ticket (e.g., 'wazuh-alert', 'confirmed-malicious', 'ioc-ip').",
                 },
             },
-            "required": ["summary", "description", "priority", "recommended_actions", "labels"],
+            "required": ["summary", "description", "priority", "issuetype", "recommended_actions", "labels"],
         },
     },
 ]
@@ -201,6 +222,7 @@ class ToolDispatcher:
             summary=tool_input["summary"],
             description=tool_input["description"],
             priority=tool_input["priority"],
+            issuetype=tool_input["issuetype"],
             recommended_actions=tool_input["recommended_actions"],
             labels=tool_input.get("labels", [config.jira_default_label]),
         )

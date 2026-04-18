@@ -49,7 +49,9 @@ Four tools are defined for Claude's tool-use interface:
 | `extract_iocs` | Extract IOCs from a raw alert | `alert_json` (object) |
 | `virustotal_lookup` | Query VirusTotal for threat intel | `ioc_value` (string), `ioc_type` (enum: ip, domain, sha256, md5) |
 | `whois_lookup` | WHOIS/RDAP ownership lookup | `ioc_value` (string), `ioc_type` (enum: ip, domain) |
-| `create_jira_ticket` | Create a Jira ticket for actionable alerts | `summary`, `description`, `priority`, `recommended_actions`, `labels` |
+| `create_jira_ticket` | Create a Jira ticket for actionable alerts | `summary`, `description`, `priority`, `issuetype`, `recommended_actions`, `labels` |
+
+The `issuetype` field is an enum sourced from `jira_builder.VALID_ISSUETYPES`, so Claude is constrained to pick one of: `"Security Incident"`, `"Suspicious Activity"`, `"Threat Intel Match"`, `"Policy Violation"`. `"Email request"` (the project's original catch-all type) is intentionally excluded — tickets from the agent are always classified into one of the four buckets above.
 
 ## System Prompt and Triage Logic
 
@@ -65,6 +67,12 @@ Priority guidelines are embedded in the prompt:
 - **High**: suspicious outbound connections to flagged IPs/domains, known-bad hashes.
 - **Medium**: unusual activity warranting investigation without confirmed malice.
 - **Low**: policy violations, informational alerts needing documentation.
+
+Issuetype guidelines (Claude picks one per ticket):
+- **Security Incident**: confirmed malicious / active threat (C2, lateral movement, exfiltration, high VT detections). Usually pairs with Critical/High.
+- **Suspicious Activity**: warrants investigation, no confirmed malice. Usually pairs with Medium.
+- **Threat Intel Match**: an IOC has a reputation hit but is not yet confirmed in active use. Reporting-friendly bucket.
+- **Policy Violation**: compliance / informational — no threat signal. Usually pairs with Low.
 
 ### Deferred and Retryable Tool Responses
 

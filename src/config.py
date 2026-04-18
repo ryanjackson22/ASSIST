@@ -51,10 +51,6 @@ class _Config:
         return os.getenv("JIRA_API_TOKEN")
 
     @property
-    def jira_issuetype(self) -> str:
-        return os.getenv("JIRA_ISSUETYPE", "Email request")
-
-    @property
     def jira_default_label(self) -> str:
         return os.getenv("JIRA_DEFAULT_LABEL", "wazuh-alert")
 

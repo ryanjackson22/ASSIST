@@ -245,12 +245,26 @@ class TestToolDispatcherJira:
             "summary": "Test incident",
             "description": "Bad things happened",
             "priority": "High",
+            "issuetype": "Security Incident",
             "recommended_actions": "Block the IP",
             "labels": ["wazuh-alert"],
         }))
         # No Jira credentials → skipped
         assert result["status"] == "skipped"
         assert result["ticket_payload"]["summary"] == "Test incident"
+        assert result["ticket_payload"]["issuetype"] == "Security Incident"
+
+    def test_dispatch_jira_invalid_issuetype_raises(self):
+        dispatcher = ToolDispatcher()
+        with pytest.raises(ToolExecutionError):
+            dispatcher.dispatch("create_jira_ticket", {
+                "summary": "Test incident",
+                "description": "Bad things happened",
+                "priority": "High",
+                "issuetype": "Email request",
+                "recommended_actions": "Block the IP",
+                "labels": ["wazuh-alert"],
+            })
 
 
 class TestToolDispatcherEdgeCases:
