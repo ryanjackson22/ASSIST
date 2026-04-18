@@ -30,21 +30,32 @@ A plain class (no watchdog base) responsible for tracking file position and pars
 | `check_for_new_content()` | Reads new bytes from the file starting at `last_position`. Handles truncation/rotation. Delegates parsing to `_enqueue_alerts()`. |
 | `_enqueue_alerts(new_content)` | Splits content into lines, parses each as JSON, and enqueues valid alerts via `loop.call_soon_threadsafe()`. Logs parse errors and skips malformed lines. |
 
-### `worker(queue, worker_id)`
+### `worker(queue, worker_id, shutdown_event)`
 
-An async task that continuously pulls alerts from the queue and runs `run_agent_loop()`. Errors are caught and logged without crashing the worker.
+An async task that continuously pulls alerts from the queue and runs `run_agent_loop()`. Errors are caught and logged without crashing the worker. Each iteration races `queue.get()` against `shutdown_event` so that once shutdown is requested the worker stops pulling new alerts but still finishes the one currently in hand.
 
 ### `async_main(filepath)`
 
 Sets up the full processing pipeline:
-- Creates the async queue.
+- Creates the async queue and a shared `asyncio.Event` used to signal shutdown.
+- Registers `SIGINT` / `SIGTERM` handlers via `loop.add_signal_handler` that set the event on the first signal and cancel in-flight workers on the second.
 - Spawns worker tasks (number controlled by `AGENT_WORKERS` env var, default 2).
-- Runs the polling loop, calling `handler.check_for_new_content()` every `MONITOR_POLL_INTERVAL` seconds via `asyncio.to_thread` so blocking I/O doesn't stall the event loop.
-- Handles graceful shutdown on cancellation.
+- Runs the polling loop, calling `handler.check_for_new_content()` every `MONITOR_POLL_INTERVAL` seconds via `asyncio.to_thread` so blocking I/O doesn't stall the event loop. The poll sleep is interruptible so shutdown is responsive even mid-interval.
+- On shutdown, waits up to `AGENT_DRAIN_TIMEOUT` seconds for workers to finish their current alert; if that budget is exceeded, cancels any stragglers and exits.
 
 ### `main()`
 
-CLI entry point. Reads the file path from `sys.argv[1]`, prints startup diagnostics, and calls `asyncio.run(async_main(...))`. Handles `KeyboardInterrupt` for clean shutdown.
+CLI entry point. Reads the file path from `sys.argv[1]`, prints startup diagnostics, and calls `asyncio.run(async_main(...))`. Signal handling lives inside `async_main`; the outer `KeyboardInterrupt` catch is only a fallback for platforms where `add_signal_handler` isn't available (e.g. Windows).
+
+## Shutdown Behavior
+
+On `SIGINT` (Ctrl+C) or `SIGTERM` the monitor performs a graceful drain:
+
+1. The file-poll loop stops enqueuing new alerts.
+2. Each worker finishes the alert it is currently processing (at most one per worker).
+3. Once all workers report stopped — or after `AGENT_DRAIN_TIMEOUT` seconds (default 60), whichever comes first — the process exits.
+
+Alerts still sitting in the in-memory queue at shutdown are dropped; the file position advances only when alerts are read, so alerts not yet enqueued will be picked up on the next start. Press Ctrl+C a second time during the drain to force-exit immediately (in-flight workers are cancelled mid-alert).
 
 ## Inputs and Outputs
 
@@ -66,6 +77,7 @@ The monitor itself produces no data output. It feeds alerts into the agent pipel
 |---|---|---|---|
 | `AGENT_WORKERS` | No | `2` | Number of concurrent async worker tasks. |
 | `MONITOR_POLL_INTERVAL` | No | `1` | Seconds between file polls. Lower = faster detection, higher = less idle work. |
+| `AGENT_DRAIN_TIMEOUT` | No | `60` | Max seconds to wait for workers to finish their current alert on shutdown before force-exiting. |
 | `ANTHROPIC_API_KEY` | Yes | -- | Required by the agent loop (passed through). |
 | `VT_API_KEY` | No | -- | Required for VirusTotal enrichment (passed through). |
 
