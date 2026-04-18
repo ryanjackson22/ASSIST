@@ -50,6 +50,7 @@ class TestAgentLoopMalicious:
                     "summary": "Malicious IP detected",
                     "description": "Outbound connection to C2",
                     "priority": "High",
+                    "issuetype": "Security Incident",
                     "recommended_actions": "Block the IP",
                     "labels": ["wazuh-alert", "ioc-ip"],
                 }, "t3")],

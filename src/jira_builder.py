@@ -2,6 +2,7 @@ from base64 import b64encode
 import requests
 
 from config import config
+from exceptions import UnknownIssueTypeError
 from retry import request_with_retry
 
 _PRIORITY_MAP = {
@@ -10,6 +11,13 @@ _PRIORITY_MAP = {
     "Medium": "Medium",
     "Low": "Low",
 }
+
+VALID_ISSUETYPES = (
+    "Security Incident",
+    "Suspicious Activity",
+    "Threat Intel Match",
+    "Policy Violation",
+)
 
 
 class JiraTicketBuilder:
@@ -26,12 +34,16 @@ class JiraTicketBuilder:
         description: str,
         priority: str,
         recommended_actions: str,
+        issuetype: str,
         labels: list[str] | None = None,
     ) -> dict:
         """Create and post a Jira ticket from structured tool input.
 
         Returns a dict with the ticket key/URL or an error/status message.
         """
+        if issuetype not in VALID_ISSUETYPES:
+            raise UnknownIssueTypeError(issuetype, VALID_ISSUETYPES)
+
         if labels is None:
             labels = [config.jira_default_label]
 
@@ -43,6 +55,7 @@ class JiraTicketBuilder:
             "description": full_description,
             "priority": jira_priority,
             "labels": labels,
+            "issuetype": issuetype,
         }
 
         result = self.post(ticket)
@@ -81,7 +94,7 @@ class JiraTicketBuilder:
                 "project": {"key": self.project_key},
                 "summary": ticket["summary"],
                 "description": ticket["description"],
-                "issuetype": {"name": config.jira_issuetype},
+                "issuetype": {"name": ticket["issuetype"]},
                 "priority": {"name": ticket["priority"]},
                 "labels": ticket["labels"],
             }

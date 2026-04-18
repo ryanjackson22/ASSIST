@@ -52,7 +52,7 @@ flowchart TD
    - Calls `extract_iocs` to find IPs, domains, and hashes in the alert
    - Calls `virustotal_lookup` and `whois_lookup` to enrich each IOC
    - Assesses whether the alert is malicious or benign
-   - If malicious/suspicious: calls `create_jira_ticket` with summary, description, priority, recommended actions, and labels
+   - If malicious/suspicious: calls `create_jira_ticket` with summary, description, priority, **issuetype** (one of `Security Incident`, `Suspicious Activity`, `Threat Intel Match`, `Policy Violation`), recommended actions, and labels
    - If benign: logs the reason and moves on — no ticket created
 5. **Concurrency** — Multiple alerts are processed in parallel by separate workers, with bounded concurrency to respect API rate limits
 
