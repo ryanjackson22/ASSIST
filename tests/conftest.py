@@ -26,12 +26,12 @@ def sample_alert_malicious():
         },
         "agent": {"id": "001", "name": "web-server-01", "ip": "10.0.1.5"},
         "data": {
-            "srcip": "203.0.113.42",
-            "dstip": "198.51.100.7",
+            "srcip": "45.33.32.156",
+            "dstip": "8.8.4.4",
         },
         "full_log": (
             "Mar 26 17:01:00 web-server-01 sshd[12345]: "
-            "Connection from 203.0.113.42 port 22 sha256: "
+            "Connection accepted, sha256: "
             "a]b]c]d]e]f "  # not a hash
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ),

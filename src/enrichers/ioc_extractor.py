@@ -2,19 +2,11 @@ import re
 import ipaddress
 from typing import List, Tuple
 
-_IP_RE = re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b')
 _SHA256_RE = re.compile(r'\b[a-fA-F0-9]{64}\b')
 _MD5_RE = re.compile(r'\b[a-fA-F0-9]{32}\b')
 _DOMAIN_RE = re.compile(
     r'\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b'
 )
-
-_PRIVATE_NETS = [
-    ipaddress.ip_network(cidr) for cidr in (
-        '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
-        '127.0.0.0/8', '169.254.0.0/16', '0.0.0.0/8',
-    )
-]
 
 # Wazuh alert fields known to carry structured IOC values
 _IP_FIELDS = ('srcip', 'dstip', 'src_ip', 'dst_ip')
@@ -26,11 +18,14 @@ _HASH_FIELDS = (
 
 
 def _is_routable(ip_str: str) -> bool:
+    # is_global covers private, loopback, link-local, reserved, benchmark,
+    # documentation (TEST-NET), CGNAT, broadcast, and IPv6 non-global ranges.
+    # Multicast is not captured by is_global in CPython, so we exclude it explicitly.
     try:
-        addr = ipaddress.ip_address(ip_str)
-        return not any(addr in net for net in _PRIVATE_NETS)
+        ip = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
+    return ip.is_global and not ip.is_multicast
 
 
 class IOCExtractor:
@@ -70,15 +65,12 @@ class IOCExtractor:
                 yield val.lower(), ioc_type
 
     def _from_text(self, text: str):
-        # Scan full_log for routable IPs and SHA256 hashes only.
-        # MD5 is omitted here to avoid false positives in unstructured text.
+        # Free-text IP scanning was removed: it sent version strings, build
+        # numbers, and other dotted-quad noise to VirusTotal. IPs come from
+        # structured Wazuh fields only. SHA-256 stays — 64-hex collisions
+        # in log text are rare.
         for match in _SHA256_RE.finditer(text):
             yield match.group().lower(), 'sha256'
-
-        for match in _IP_RE.finditer(text):
-            ip = match.group()
-            if _is_routable(ip):
-                yield ip, 'ip'
 
 
 def extract_iocs_from_alert(alert_json: dict) -> list[dict]:
