@@ -51,7 +51,7 @@ if ! "$VENV_DIR/bin/pip" --version &>/dev/null; then
 fi
 
 "$VENV_DIR/bin/pip" install --upgrade pip --quiet
-"$VENV_DIR/bin/pip" install watchdog anthropic requests python-whois --quiet
+"$VENV_DIR/bin/pip" install anthropic requests python-whois --quiet
 
 echo -e "${GREEN}Starting Wazuh log monitor...${NC}"
 echo -e "Monitoring: ${YELLOW}$WAZUH_LOG${NC}"
