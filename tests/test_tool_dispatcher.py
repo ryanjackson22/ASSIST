@@ -32,6 +32,7 @@ class TestToolDispatcherVirusTotal:
     def test_dispatch_virustotal_with_key(self, mock_get):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
+        mock_resp.headers = {}
         mock_resp.json.return_value = {
             "data": {
                 "attributes": {
@@ -56,11 +57,11 @@ class TestToolDispatcherVirusTotal:
         assert result["malicious"] == 15
 
     @patch.dict("os.environ", {"VT_API_KEY": "fake-key"})
-    @patch("enrichers.virustotal.time.sleep")
     @patch("enrichers.virustotal.requests.get")
-    def test_dispatch_virustotal_rate_limited(self, mock_get, mock_sleep):
+    def test_dispatch_virustotal_rate_limited_returns_deferred(self, mock_get):
         mock_resp = MagicMock()
         mock_resp.status_code = 429
+        mock_resp.headers = {}
         mock_get.return_value = mock_resp
 
         dispatcher = ToolDispatcher()
@@ -68,12 +69,104 @@ class TestToolDispatcherVirusTotal:
             "ioc_value": "203.0.113.42",
             "ioc_type": "ip",
         }))
-        assert result["error"] == "rate_limited"
-        assert mock_get.call_count == 4  # 1 initial + 3 retries
-        assert mock_sleep.call_count == 3
-        mock_sleep.assert_any_call(15)
-        mock_sleep.assert_any_call(30)
-        mock_sleep.assert_any_call(60)
+        assert result["deferred"] is True
+        assert "retry_after" in result
+        assert result["ioc_value"] == "203.0.113.42"
+        assert result["ioc_type"] == "ip"
+        assert mock_get.call_count == 1
+
+    @patch.dict("os.environ", {"VT_API_KEY": "fake-key"})
+    @patch("enrichers.virustotal.requests.get")
+    @patch("enrichers.virustotal.time.time")
+    def test_dispatch_virustotal_pre_request_deferral(self, mock_time, mock_get):
+        mock_time.return_value = 1000.0
+
+        dispatcher = ToolDispatcher()
+        dispatcher._vt._remaining = 0
+        dispatcher._vt._reset_time = 1060.0
+
+        result = json.loads(dispatcher.dispatch("virustotal_lookup", {
+            "ioc_value": "evil.com",
+            "ioc_type": "domain",
+        }))
+        assert result["deferred"] is True
+        assert result["retry_after"] == 1060.0
+        mock_get.assert_not_called()
+
+    @patch.dict("os.environ", {"VT_API_KEY": "fake-key"})
+    @patch("enrichers.virustotal.requests.get")
+    def test_dispatch_virustotal_reads_rate_limit_headers(self, mock_get):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {
+            "x-ratelimit-remaining": "2",
+            "x-ratelimit-reset": "1700000000",
+        }
+        mock_resp.json.return_value = {
+            "data": {"attributes": {"last_analysis_stats": {
+                "malicious": 0, "suspicious": 0, "harmless": 60, "undetected": 3,
+            }}}
+        }
+        mock_resp.raise_for_status = MagicMock()
+        mock_get.return_value = mock_resp
+
+        dispatcher = ToolDispatcher()
+        result = json.loads(dispatcher.dispatch("virustotal_lookup", {
+            "ioc_value": "1.2.3.4",
+            "ioc_type": "ip",
+        }))
+        assert result["found"] is True
+        assert dispatcher._vt._remaining == 2
+        assert dispatcher._vt._reset_time == 1700000000.0
+
+    @patch.dict("os.environ", {"VT_API_KEY": "fake-key"})
+    @patch("enrichers.virustotal.requests.get")
+    def test_dispatch_virustotal_429_with_headers(self, mock_get):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 429
+        mock_resp.headers = {
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": "1700000060",
+        }
+        mock_get.return_value = mock_resp
+
+        dispatcher = ToolDispatcher()
+        result = json.loads(dispatcher.dispatch("virustotal_lookup", {
+            "ioc_value": "evil.com",
+            "ioc_type": "domain",
+        }))
+        assert result["deferred"] is True
+        assert result["retry_after"] == 1700000060.0
+        assert dispatcher._vt._remaining == 0
+
+    @patch.dict("os.environ", {"VT_API_KEY": "fake-key"})
+    @patch("enrichers.virustotal.requests.get")
+    @patch("enrichers.virustotal.time.time")
+    def test_dispatch_virustotal_retry_after_reset(self, mock_time, mock_get):
+        mock_time.return_value = 1700000100.0
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"x-ratelimit-remaining": "4", "x-ratelimit-reset": "1700000160"}
+        mock_resp.json.return_value = {
+            "data": {"attributes": {"last_analysis_stats": {
+                "malicious": 5, "suspicious": 0, "harmless": 60, "undetected": 3,
+            }}}
+        }
+        mock_resp.raise_for_status = MagicMock()
+        mock_get.return_value = mock_resp
+
+        dispatcher = ToolDispatcher()
+        dispatcher._vt._remaining = 0
+        dispatcher._vt._reset_time = 1700000060.0
+
+        result = json.loads(dispatcher.dispatch("virustotal_lookup", {
+            "ioc_value": "1.2.3.4",
+            "ioc_type": "ip",
+        }))
+        assert result["found"] is True
+        assert result["malicious"] == 5
+        mock_get.assert_called_once()
 
     @patch.dict("os.environ", {"VT_API_KEY": "fake-key"})
     @patch("enrichers.virustotal.requests.get")
