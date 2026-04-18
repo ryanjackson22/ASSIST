@@ -8,12 +8,12 @@ If Jira credentials are not configured, the builder gracefully degrades by retur
 
 ## How It Works
 
-1. On instantiation, `JiraTicketBuilder` reads four environment variables for Jira connectivity. If any are missing, the builder marks itself as unable to post (`_can_post = False`).
+1. On instantiation, `JiraTicketBuilder` reads four required environment variables (via `src/config.py`) for Jira connectivity. If any are missing, the builder marks itself as unable to post (`_can_post = False`).
 2. When `create_ticket()` is called, it:
    - Formats the description by combining the incident description and recommended actions into a Jira-markup string.
    - Maps the agent's priority label (Critical/High/Medium/Low) to Jira's priority names using `_PRIORITY_MAP`.
    - Calls `post()` to submit the ticket.
-3. If Jira is configured, `post()` sends a POST request to `/rest/api/2/issue` with Basic authentication (base64-encoded email:token) and returns the created issue's key and URL.
+3. If Jira is configured, `post()` sends a POST request to `/rest/api/2/issue` with Basic authentication (base64-encoded email:token) through the shared `request_with_retry` helper in `src/retry.py`, which applies exponential backoff to transient failures.
 4. If Jira is not configured, `create_ticket()` returns a `"skipped"` status along with the full ticket payload for logging or debugging.
 
 ## Key Classes and Functions
@@ -79,28 +79,33 @@ Unmapped priorities default to `"Medium"`.
 
 ## Configuration
 
-All configuration is via environment variables:
+All configuration is via environment variables (resolved through `src/config.py`):
 
-| Variable | Required | Description |
-|---|---|---|
-| `JIRA_URL` | Yes | Base URL of your Jira instance (e.g., `https://yourorg.atlassian.net`). Trailing slashes are stripped. |
-| `JIRA_PROJECT` | Yes | Project key where tickets are created (e.g., `SOC`). |
-| `JIRA_EMAIL` | Yes | Email address for Jira API authentication. |
-| `JIRA_API_TOKEN` | Yes | Jira API token (used with Basic auth). |
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `JIRA_URL` | Yes | -- | Base URL of your Jira instance (e.g., `https://yourorg.atlassian.net`). Trailing slashes are stripped. |
+| `JIRA_PROJECT` | Yes | -- | Project key where tickets are created (e.g., `SOC`). |
+| `JIRA_EMAIL` | Yes | -- | Email address for Jira API authentication. |
+| `JIRA_API_TOKEN` | Yes | -- | Jira API token (used with Basic auth). |
+| `JIRA_ISSUETYPE` | No | `Email request` | Issue type name sent in the `fields.issuetype` payload. |
+| `JIRA_DEFAULT_LABEL` | No | `wazuh-alert` | Label applied when the caller does not pass a `labels` list. |
+| `JIRA_TIMEOUT` | No | `15` | Per-request timeout (seconds) for the Jira REST call. |
 
-If any of these four variables are missing, the builder will not post to Jira but will still return the ticket payload.
+If any of the first four variables are missing, the builder will not post to Jira but will still return the ticket payload.
 
 ## Jira API Details
 
 - **Endpoint**: `POST /rest/api/2/issue`
 - **Authentication**: Basic auth with base64-encoded `email:api_token`.
-- **Issue type**: Hardcoded to `"Email request"`.
-- **Timeout**: 15 seconds.
+- **Issue type**: `config.jira_issuetype` (env var `JIRA_ISSUETYPE`, default `Email request`).
+- **Timeout**: `config.jira_timeout` (env var `JIRA_TIMEOUT`, default 15 seconds).
+- **Retries**: The POST is wrapped by `request_with_retry` from `src/retry.py`, which retries transient HTTP and network errors with exponential backoff.
 
 ## Dependencies
 
 - `requests` -- HTTP client for Jira API calls.
 - `base64` -- Encoding credentials for Basic auth (standard library).
+- Internal: `config` (env var resolution), `retry.request_with_retry` (transient-failure retry wrapper).
 
 ## Usage Example
 

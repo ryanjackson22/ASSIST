@@ -13,9 +13,9 @@ Extraction happens in two phases for each alert:
    - Domain fields: `hostname`, `url`, `dsthost`, `srchost`
    - Hash fields: `sha256`, `sha256_after`, `md5`, `md5_after`
 
-2. **Unstructured text extraction** (`_from_text`) -- Applies regex patterns to the `full_log` field. Only SHA-256 hashes and IP addresses are extracted from free text; MD5 is intentionally skipped to avoid false positives from 32-character hex strings that are not actually hashes.
+2. **Unstructured text extraction** (`_from_text`) -- Applies a regex pattern to the `full_log` field. Only SHA-256 hashes are extracted from free text. IP and MD5 extraction from log text is intentionally skipped: dotted-quad strings (version numbers, build IDs) and 32-character hex strings frequently appear in logs as non-IOC noise, and forwarding them to VirusTotal leaks log content to a third party.
 
-All extracted IPs are filtered through a routability check that excludes RFC 1918 private ranges, loopback, link-local, and `0.0.0.0/8` addresses. Results are deduplicated across all alerts.
+All extracted IPs are filtered through a routability check based on `ipaddress.ip_address(...).is_global`, which excludes private (RFC 1918), loopback, link-local, multicast, reserved, benchmark, documentation (TEST-NET), CGNAT (RFC 6598), and all IPv6 non-global ranges. Results are deduplicated across all alerts.
 
 ## Key Classes and Functions
 
@@ -26,7 +26,7 @@ All extracted IPs are filtered through a routability check that excludes RFC 191
 | `extract(alerts)` | Accepts a list of alert dicts. Returns a deduplicated `List[Tuple[str, str]]` of `(ioc_value, ioc_type)` pairs. |
 | `_from_alert(alert)` | Generator that yields IOCs from a single alert by delegating to field and text extractors. |
 | `_from_fields(fields)` | Generator that checks known structured fields for IPs, domains, and hashes. |
-| `_from_text(text)` | Generator that applies regex to unstructured `full_log` text for SHA-256 and IPs only. |
+| `_from_text(text)` | Generator that applies regex to unstructured `full_log` text for SHA-256 hashes only. |
 
 ### `extract_iocs_from_alert(alert_json)`
 
@@ -36,18 +36,16 @@ A convenience wrapper designed for the tool dispatcher. Accepts a single alert d
 
 | Constant | Description |
 |---|---|
-| `_IP_RE` | Regex matching IPv4 addresses. |
 | `_SHA256_RE` | Regex matching 64-character hex strings. |
 | `_MD5_RE` | Regex matching 32-character hex strings. |
 | `_DOMAIN_RE` | Regex matching valid domain names with TLDs. |
-| `_PRIVATE_NETS` | List of `ipaddress.ip_network` objects for non-routable address ranges. |
 | `_IP_FIELDS` | Tuple of alert field names that may contain IPs. |
 | `_DOMAIN_FIELDS` | Tuple of alert field names that may contain domains. |
 | `_HASH_FIELDS` | List of `(field_name, regex)` pairs for hash fields. |
 
 ### `_is_routable(ip_str)`
 
-Utility function that returns `True` if the given IP string is not within any of the private/reserved network ranges. Returns `False` for invalid IP strings.
+Utility function that returns `True` only if the IP is globally routable per `ipaddress.ip_address(...).is_global`. Returns `False` for any private, loopback, link-local, multicast, reserved, benchmark, documentation, or CGNAT address (IPv4 and IPv6), and for invalid IP strings.
 
 ## Inputs and Outputs
 
@@ -58,13 +56,13 @@ Utility function that returns `True` if the given IP string is not within any of
 ```json
 {
   "data": {
-    "srcip": "203.0.113.5",
+    "srcip": "45.33.32.156",
     "hostname": "malware.example.com"
   },
   "syscheck": {
     "sha256_after": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
-  "full_log": "Connection from 198.51.100.1 detected..."
+  "full_log": "Connection accepted; payload sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
 ```
 
@@ -73,17 +71,16 @@ Utility function that returns `True` if the given IP string is not within any of
 **`IOCExtractor.extract()` returns:**
 ```python
 [
-    ("203.0.113.5", "ip"),
+    ("45.33.32.156", "ip"),
     ("malware.example.com", "domain"),
     ("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256"),
-    ("198.51.100.1", "ip"),
 ]
 ```
 
 **`extract_iocs_from_alert()` returns:**
 ```json
 [
-  {"value": "203.0.113.5", "type": "ip"},
+  {"value": "45.33.32.156", "type": "ip"},
   {"value": "malware.example.com", "type": "domain"}
 ]
 ```
@@ -105,13 +102,13 @@ from src.enrichers.ioc_extractor import IOCExtractor, extract_iocs_from_alert
 # Batch extraction from multiple alerts
 extractor = IOCExtractor()
 alerts = [
-    {"data": {"srcip": "203.0.113.5"}, "full_log": ""},
-    {"data": {"dstip": "198.51.100.1"}, "full_log": ""},
+    {"data": {"srcip": "45.33.32.156"}, "full_log": ""},
+    {"data": {"dstip": "8.8.4.4"}, "full_log": ""},
 ]
 iocs = extractor.extract(alerts)
-# [("203.0.113.5", "ip"), ("198.51.100.1", "ip")]
+# [("45.33.32.156", "ip"), ("8.8.4.4", "ip")]
 
 # Single-alert extraction for the tool dispatcher
-result = extract_iocs_from_alert({"data": {"srcip": "203.0.113.5"}, "full_log": ""})
-# [{"value": "203.0.113.5", "type": "ip"}]
+result = extract_iocs_from_alert({"data": {"srcip": "45.33.32.156"}, "full_log": ""})
+# [{"value": "45.33.32.156", "type": "ip"}]
 ```
