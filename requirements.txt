@@ -1,5 +1,4 @@
 anthropic
 requests
 python-whois
-watchdog
 pytest

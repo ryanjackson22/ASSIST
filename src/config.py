@@ -100,11 +100,7 @@ class _Config:
 
     @property
     def monitor_poll_interval(self) -> int:
-        return int(os.getenv("MONITOR_POLL_INTERVAL", "5"))
-
-    @property
-    def monitor_debounce(self) -> float:
-        return float(os.getenv("MONITOR_DEBOUNCE", "0.1"))
+        return int(os.getenv("MONITOR_POLL_INTERVAL", "1"))
 
 
 config = _Config()

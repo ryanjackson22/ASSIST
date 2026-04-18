@@ -6,7 +6,7 @@ Automated Security System for Incident Smart Triage – **Project Assist**
 
 ```mermaid
 flowchart TD
-    A["/var/ossec/logs/alerts/alerts.json\n(Wazuh Security Alerts)"] -->|"New lines detected\n(watchdog + 5s polling)"| B["wazuh_monitor.sh\n(Entry Point, runs as sudo)"]
+    A["/var/ossec/logs/alerts/alerts.json\n(Wazuh Security Alerts)"] -->|"New lines detected\n(1s polling)"| B["wazuh_monitor.sh\n(Entry Point, runs as sudo)"]
     B --> C["alert_monitor.py\n(FileChangeHandler)"]
     C -->|"Parse JSON lines\nenqueue individually"| Q["asyncio.Queue\n(alert backlog)"]
 
@@ -45,7 +45,7 @@ flowchart TD
 
 ### How It Works
 
-1. **Monitor** — `wazuh_monitor.sh` launches a Python watchdog that tails Wazuh's `alerts.json` for new entries
+1. **Monitor** — `wazuh_monitor.sh` launches `alert_monitor.py`, which polls Wazuh's `alerts.json` once per second (configurable via `MONITOR_POLL_INTERVAL`) for appended entries
 2. **Enqueue** — Each parsed JSON alert is placed individually onto an `asyncio.Queue`
 3. **Workers** — A configurable pool of async workers (default 2, set via `AGENT_WORKERS`) pull alerts from the queue
 4. **Agentic Triage** — Each worker runs a Claude tool-use loop (`agent.py`). Claude drives the investigation:
@@ -63,7 +63,7 @@ flowchart TD
 Install project dependencies and pytest:
 
 ```bash
-pip install anthropic watchdog requests python-whois pytest
+pip install anthropic requests python-whois pytest
 ```
 
 ### Running Tests
@@ -100,10 +100,10 @@ python -m pytest tests/test_jira_builder.py::TestJiraTicketBuilder::test_priorit
 
 ### Troubleshooting
 
-**`ModuleNotFoundError: No module named 'anthropic'` (or `whois`, `watchdog`)**
+**`ModuleNotFoundError: No module named 'anthropic'` (or `whois`)**
 Project dependencies aren't installed. Run:
 ```bash
-pip install anthropic watchdog requests python-whois
+pip install anthropic requests python-whois
 ```
 
 **`ModuleNotFoundError: No module named 'enrichers'`**

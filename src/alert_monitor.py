@@ -4,43 +4,24 @@ import os
 import json
 import asyncio
 import traceback
-from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler
 
 from agent import run_agent_loop
 from config import config
 from exceptions import AlertIngestionError
 
 
-class FileChangeHandler(FileSystemEventHandler):
-    """Watches a file for appended content and enqueues each alert."""
+class FileChangeHandler:
+    """Tails a file for appended content and enqueues each alert."""
 
     def __init__(self, filepath: str, queue: asyncio.Queue, loop: asyncio.AbstractEventLoop):
         self.filepath = os.path.abspath(filepath)
         self.last_position = 0
-        self.last_check = time.time()
         self._queue = queue
         self._loop = loop
 
         if os.path.exists(self.filepath):
             self.last_position = os.path.getsize(self.filepath)
             print(f"Monitoring {self.filepath} from position {self.last_position}")
-
-    def on_modified(self, event):
-        event_path = os.path.abspath(event.src_path)
-        if event_path != self.filepath:
-            return
-
-        current_time = time.time()
-        if current_time - self.last_check < config.monitor_debounce:
-            return
-        self.last_check = current_time
-
-        try:
-            self.check_for_new_content()
-        except AlertIngestionError as e:
-            print(f"[monitor] {e}")
-            traceback.print_exc()
 
     def check_for_new_content(self):
         try:
@@ -111,18 +92,13 @@ async def async_main(filepath: str):
         task = asyncio.create_task(worker(queue, i))
         workers.append(task)
 
-    # Start watchdog observer in a thread
     handler = FileChangeHandler(filepath, queue, loop)
-    observer = Observer()
-    watch_dir = os.path.dirname(filepath)
-    observer.schedule(handler, path=watch_dir, recursive=False)
-    observer.start()
 
     print(f"\nMonitoring: {filepath}")
     print(f"Workers: {num_workers}")
+    print(f"Poll interval: {config.monitor_poll_interval}s")
     print("Press Ctrl+C to stop\n")
 
-    # Polling fallback — check every 5 seconds
     try:
         while True:
             await asyncio.sleep(config.monitor_poll_interval)
@@ -133,8 +109,6 @@ async def async_main(filepath: str):
     except asyncio.CancelledError:
         pass
     finally:
-        observer.stop()
-        observer.join()
         for w in workers:
             w.cancel()
 
