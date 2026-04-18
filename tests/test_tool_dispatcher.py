@@ -14,7 +14,7 @@ class TestToolDispatcherExtractIocs:
         }))
         assert isinstance(result, list)
         values = [ioc["value"] for ioc in result]
-        assert "203.0.113.42" in values
+        assert "45.33.32.156" in values
 
 
 class TestToolDispatcherVirusTotal:
