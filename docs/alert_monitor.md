@@ -2,34 +2,31 @@
 
 ## Overview
 
-The alert monitor (`src/alert_monitor.py`) is the entry point for ASSIST's real-time alert processing. It watches a file (typically a Wazuh alerts log) for new content, parses each appended JSON line into an alert object, and dispatches alerts to a pool of async workers that run the agentic triage loop.
+The alert monitor (`src/alert_monitor.py`) is the entry point for ASSIST's real-time alert processing. It tails a file (typically a Wazuh alerts log) for new content, parses each appended JSON line into an alert object, and dispatches alerts to a pool of async workers that run the agentic triage loop.
 
 ## How It Works
 
-The monitor combines two mechanisms for detecting new file content:
+The monitor polls the target file on a fixed interval (default 1 second, set via `MONITOR_POLL_INTERVAL`). On each tick:
 
-1. **Filesystem event watching** -- Uses the `watchdog` library to receive OS-level notifications when the monitored file is modified.
-2. **Polling fallback** -- Every 5 seconds, the monitor explicitly checks for new content, ensuring nothing is missed if filesystem events are delayed or dropped.
+1. The file size is compared against the last known read position.
+2. If new bytes are present, the file is read from the last position forward.
+3. Each line is parsed as a JSON object (JSON Lines format).
+4. Valid alerts are enqueued into an `asyncio.Queue`.
+5. Async worker tasks pull alerts from the queue and run `run_agent_loop()` for each one.
 
-When new content is detected:
+The monitor handles file truncation and rotation by resetting its read position to the beginning of the file whenever the current size drops below the last position.
 
-1. The file is read from the last known position forward.
-2. Each line is parsed as a JSON object (JSON Lines format).
-3. Valid alerts are enqueued into an `asyncio.Queue`.
-4. Async worker tasks pull alerts from the queue and run `run_agent_loop()` for each one.
-
-The monitor handles file truncation and rotation by resetting its read position to the beginning of the file. A 100ms debounce prevents duplicate processing from rapid filesystem events.
+Polling is used in place of filesystem event notifications (e.g. `inotify` / `watchdog`) because event-based watching is unreliable on Docker bind mounts, NFS, and SMB — all likely deployment targets for a SOC tool. A 1-second poll yields comparable detection latency for alert triage while working identically on every filesystem.
 
 ## Key Classes and Functions
 
 ### `FileChangeHandler`
 
-Extends `watchdog.events.FileSystemEventHandler`. Responsible for detecting file changes and parsing new alerts.
+A plain class (no watchdog base) responsible for tracking file position and parsing new alerts.
 
 | Method | Description |
 |---|---|
 | `__init__(filepath, queue, loop)` | Initializes the handler, sets the read position to the current end of the file, and stores references to the async queue and event loop. |
-| `on_modified(event)` | Callback fired by watchdog on file modification. Filters by path, applies debounce, and calls `check_for_new_content()`. |
 | `check_for_new_content()` | Reads new bytes from the file starting at `last_position`. Handles truncation/rotation. Delegates parsing to `_enqueue_alerts()`. |
 | `_enqueue_alerts(new_content)` | Splits content into lines, parses each as JSON, and enqueues valid alerts via `loop.call_soon_threadsafe()`. Logs parse errors and skips malformed lines. |
 
@@ -42,8 +39,7 @@ An async task that continuously pulls alerts from the queue and runs `run_agent_
 Sets up the full processing pipeline:
 - Creates the async queue.
 - Spawns worker tasks (number controlled by `AGENT_WORKERS` env var, default 2).
-- Starts the watchdog observer on the file's parent directory.
-- Runs the 5-second polling fallback loop.
+- Runs the polling loop, calling `handler.check_for_new_content()` every `MONITOR_POLL_INTERVAL` seconds via `asyncio.to_thread` so blocking I/O doesn't stall the event loop.
 - Handles graceful shutdown on cancellation.
 
 ### `main()`
@@ -69,6 +65,7 @@ The monitor itself produces no data output. It feeds alerts into the agent pipel
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `AGENT_WORKERS` | No | `2` | Number of concurrent async worker tasks. |
+| `MONITOR_POLL_INTERVAL` | No | `1` | Seconds between file polls. Lower = faster detection, higher = less idle work. |
 | `ANTHROPIC_API_KEY` | Yes | -- | Required by the agent loop (passed through). |
 | `VT_API_KEY` | No | -- | Required for VirusTotal enrichment (passed through). |
 
@@ -82,7 +79,6 @@ The file does not need to exist at startup; the monitor will begin watching once
 
 ## Dependencies
 
-- `watchdog` -- Filesystem event monitoring.
 - `asyncio` -- Async queue and worker management.
 - Internal modules: `agent.run_agent_loop`, `exceptions.AlertIngestionError`.
 
@@ -92,12 +88,12 @@ The file does not need to exist at startup; the monitor will begin watching once
 # Start the monitor with default 2 workers
 python src/alert_monitor.py /var/ossec/logs/alerts/alerts.json
 
-# Start with 4 workers
-AGENT_WORKERS=4 python src/alert_monitor.py /var/ossec/logs/alerts/alerts.json
+# Start with 4 workers and a 2-second poll
+AGENT_WORKERS=4 MONITOR_POLL_INTERVAL=2 python src/alert_monitor.py /var/ossec/logs/alerts/alerts.json
 ```
 
 To test locally, you can append a JSON alert to the watched file:
 
 ```bash
-echo '{"rule":{"level":10,"description":"Test alert"},"data":{"srcip":"203.0.113.5"},"full_log":"test"}' >> /tmp/test_alerts.json
+echo '{"rule":{"level":10,"description":"Test alert"},"data":{"srcip":"45.33.32.156"},"full_log":"test"}' >> /tmp/test_alerts.json
 ```
