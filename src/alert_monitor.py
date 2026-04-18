@@ -8,9 +8,8 @@ from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
 from agent import run_agent_loop
+from config import config
 from exceptions import AlertIngestionError
-
-DEFAULT_WORKERS = 2
 
 
 class FileChangeHandler(FileSystemEventHandler):
@@ -33,7 +32,7 @@ class FileChangeHandler(FileSystemEventHandler):
             return
 
         current_time = time.time()
-        if current_time - self.last_check < 0.1:
+        if current_time - self.last_check < config.monitor_debounce:
             return
         self.last_check = current_time
 
@@ -102,7 +101,7 @@ async def worker(queue: asyncio.Queue, worker_id: int):
 
 async def async_main(filepath: str):
     """Start the async queue, workers, and file monitor."""
-    num_workers = int(os.getenv("AGENT_WORKERS", DEFAULT_WORKERS))
+    num_workers = config.agent_workers
     queue: asyncio.Queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
 
@@ -126,7 +125,7 @@ async def async_main(filepath: str):
     # Polling fallback — check every 5 seconds
     try:
         while True:
-            await asyncio.sleep(5)
+            await asyncio.sleep(config.monitor_poll_interval)
             try:
                 await asyncio.to_thread(handler.check_for_new_content)
             except AlertIngestionError as e:
