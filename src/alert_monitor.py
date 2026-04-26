@@ -35,11 +35,23 @@ class FileChangeHandler:
             if current_size == self.last_position:
                 return
 
-            with open(self.filepath, 'r', encoding='utf-8', errors='ignore') as f:
+            # Read in binary so byte offsets are unambiguous — Wazuh writes
+            # in chunks and we can land mid-line. We commit our position only
+            # up to the last newline; any trailing partial line is left for
+            # the next poll, when Wazuh will have finished flushing it.
+            with open(self.filepath, 'rb') as f:
                 f.seek(self.last_position)
-                new_content = f.read()
-                self.last_position = f.tell()
+                raw = f.read(current_size - self.last_position)
 
+            last_nl = raw.rfind(b'\n')
+            if last_nl == -1:
+                # No complete line yet — wait for more bytes.
+                return
+
+            complete_bytes = raw[:last_nl + 1]
+            self.last_position += len(complete_bytes)
+
+            new_content = complete_bytes.decode('utf-8', errors='ignore')
             if new_content.strip():
                 self._enqueue_alerts(new_content)
 
