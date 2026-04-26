@@ -77,3 +77,53 @@ class TestFileChangeDetection:
         handler.check_for_new_content()
         drain()
         assert queue.qsize() == 1
+
+
+class TestPartialLineHandling:
+    """Wazuh writes alerts in chunks; we may poll mid-write. The tailer must
+    not advance past an incomplete line, otherwise the partial line gets
+    parsed as garbage AND its remainder gets skipped on the next poll."""
+
+    def test_partial_line_is_not_consumed(self, queue_and_handler):
+        handler, queue, filepath, drain = queue_and_handler
+        handler.last_position = 0
+        # Two complete alerts, then a partial line (no trailing \n) — simulates
+        # Wazuh having flushed two full alerts plus the start of a third.
+        partial = '{"rule": {"level": 5}}\n{"rule": {"level": 7}}\n{"rule": {"lev'
+        filepath.write_text(partial)
+        handler.check_for_new_content()
+        drain()
+        # Only the two complete alerts should be enqueued.
+        assert queue.qsize() == 2
+        # And last_position should still point before the partial line.
+        assert handler.last_position == len(
+            '{"rule": {"level": 5}}\n{"rule": {"level": 7}}\n'.encode('utf-8')
+        )
+
+    def test_partial_line_completes_on_next_poll(self, queue_and_handler):
+        handler, queue, filepath, drain = queue_and_handler
+        handler.last_position = 0
+        # First write: one complete alert + partial.
+        filepath.write_text('{"rule": {"level": 5}}\n{"rule": {"lev')
+        handler.check_for_new_content()
+        drain()
+        assert queue.qsize() == 1
+
+        # Second write: partial line completes + another full alert.
+        filepath.write_text(
+            '{"rule": {"level": 5}}\n{"rule": {"level": 7}}\n{"rule": {"level": 9}}\n'
+        )
+        handler.check_for_new_content()
+        drain()
+        # Both newly-completed alerts should now be enqueued.
+        assert queue.qsize() == 3
+
+    def test_no_complete_line_yet_does_not_advance(self, queue_and_handler):
+        handler, queue, filepath, drain = queue_and_handler
+        handler.last_position = 0
+        # Write a partial line with no newline at all.
+        filepath.write_text('{"rule": {"lev')
+        handler.check_for_new_content()
+        drain()
+        assert queue.qsize() == 0
+        assert handler.last_position == 0

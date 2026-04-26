@@ -12,7 +12,7 @@ SYSTEM_PROMPT = """You are a SOC triage agent. You receive a single Wazuh securi
 determine whether it is malicious or requires analyst attention.
 
 Follow this workflow:
-1. Call extract_iocs to identify indicators of compromise in the alert.
+1. Call extract_iocs (no arguments — it operates on the current alert) to identify indicators of compromise.
 2. For each IOC returned, investigate it using virustotal_lookup and whois_lookup.
 3. Synthesize your findings — consider VirusTotal detection counts, WhoIs ownership, \
 the alert rule level, and any contextual clues in the log.
@@ -59,17 +59,12 @@ TOOL_DEFINITIONS = [
         "name": "extract_iocs",
         "description": (
             "Extract indicators of compromise (IPs, domains, SHA256, MD5 hashes) "
-            "from a raw Wazuh alert JSON object. Returns a list of IOCs with their types."
+            "from the Wazuh alert currently under triage. Takes no arguments — "
+            "the alert is supplied by the runtime. Returns a list of IOCs with their types."
         ),
         "input_schema": {
             "type": "object",
-            "properties": {
-                "alert_json": {
-                    "type": "object",
-                    "description": "The raw Wazuh alert JSON object to extract IOCs from.",
-                },
-            },
-            "required": ["alert_json"],
+            "properties": {},
         },
     },
     {
@@ -167,9 +162,15 @@ TOOL_DEFINITIONS = [
 
 
 class ToolDispatcher:
-    """Maps tool names to existing enricher/Jira logic."""
+    """Maps tool names to existing enricher/Jira logic.
 
-    def __init__(self):
+    The dispatcher holds the alert currently being triaged so tools like
+    extract_iocs don't have to be passed the (potentially huge) JSON blob
+    as a tool argument — the model has been observed dropping it.
+    """
+
+    def __init__(self, current_alert: dict | None = None):
+        self._current_alert = current_alert
         self._ioc_extractor = IOCExtractor()
         self._whois = WhoIsEnricher()
         self._jira = JiraTicketBuilder()
@@ -205,7 +206,14 @@ class ToolDispatcher:
         return json.dumps(result)
 
     def _handle_extract_iocs(self, tool_input: dict) -> list:
-        alert_json = tool_input["alert_json"]
+        # Prefer the alert bound to the dispatcher; fall back to a passed-in
+        # alert_json if the model insists on supplying one (back-compat).
+        alert_json = tool_input.get("alert_json") or self._current_alert
+        if alert_json is None:
+            raise ValueError(
+                "No alert available for IOC extraction "
+                "(dispatcher was constructed without current_alert)."
+            )
         iocs = self._ioc_extractor.extract([alert_json])
         return [{"value": v, "type": t} for v, t in iocs]
 
@@ -235,7 +243,7 @@ async def run_agent_loop(alert: dict, worker_id: int) -> None:
         max_retries=config.anthropic_max_retries,
         timeout=config.anthropic_timeout,
     )
-    dispatcher = ToolDispatcher()
+    dispatcher = ToolDispatcher(current_alert=alert)
 
     alert_text = json.dumps(alert, indent=2)
     messages = [

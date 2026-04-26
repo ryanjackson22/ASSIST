@@ -16,6 +16,21 @@ class TestToolDispatcherExtractIocs:
         values = [ioc["value"] for ioc in result]
         assert "45.33.32.156" in values
 
+    def test_dispatch_extract_iocs_uses_bound_alert(self, sample_alert_malicious):
+        """When the model omits alert_json, the dispatcher falls back to the
+        alert it was constructed with — this is the production path."""
+        dispatcher = ToolDispatcher(current_alert=sample_alert_malicious)
+        result = json.loads(dispatcher.dispatch("extract_iocs", {}))
+        assert isinstance(result, list)
+        values = [ioc["value"] for ioc in result]
+        assert "45.33.32.156" in values
+
+    def test_dispatch_extract_iocs_no_alert_raises(self):
+        """No bound alert and no alert_json arg → ToolExecutionError, not silent empty list."""
+        dispatcher = ToolDispatcher()
+        with pytest.raises(ToolExecutionError):
+            dispatcher.dispatch("extract_iocs", {})
+
 
 class TestToolDispatcherVirusTotal:
     def test_dispatch_virustotal_no_key(self):
